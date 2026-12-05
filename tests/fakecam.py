@@ -73,6 +73,8 @@ class FakeCam:
         self.cfg = cfg or FakeCamConfig()
         self.search: _Proto | None = None
         self.session: _Proto | None = None
+        self.info: _Proto | None = None  # UDP 17900 device info service
+        self.mac = bytes([0xC8, 0x47, 0x8C, 0x00, 0x00, 0x01])
         self.client: tuple[str, int] | None = None
         self.live_mask = 0
         self.frame_id = 0
@@ -95,17 +97,40 @@ class FakeCam:
         _, self.session = await loop.create_datagram_endpoint(
             lambda: _Proto(self._on_session), local_addr=("127.0.0.1", 0)
         )
+        _, self.info = await loop.create_datagram_endpoint(
+            lambda: _Proto(self._on_info), local_addr=("127.0.0.1", 0)
+        )
 
     async def stop(self) -> None:
         if self._streamer:
             self._streamer.cancel()
-        for p in (self.search, self.session):
+        for p in (self.search, self.session, self.info):
             if p and p.transport:
                 p.transport.close()
 
     @property
     def search_port(self) -> int:
         return self.search.transport.get_extra_info("sockname")[1]
+
+    @property
+    def info_port(self) -> int:
+        return self.info.transport.get_extra_info("sockname")[1]
+
+    def _on_info(self, proto, data, addr) -> None:
+        """Answer a UDP 17900 request with a 240-byte device info record."""
+        if len(data) != 8 or data[4] != 8:
+            return
+        rec = bytearray(240)
+        rec[0] = 5
+        rec[2] = data[2]  # echo the sequence number
+        struct.pack_into("<I", rec, 4, 240)
+        rec[0x14:0x18] = bytes([127, 0, 0, 1])
+        rec[0x18:0x1C] = bytes([255, 255, 255, 0])
+        rec[0x24:0x2A] = self.mac
+        rec[0x2C:0x3A] = b"1.5.12 A BH&C,"
+        uid = self.cfg.uid.encode()
+        rec[0xBC : 0xBC + len(uid)] = uid
+        proto.transport.sendto(bytes(rec), addr)
 
     @property
     def session_port(self) -> int:

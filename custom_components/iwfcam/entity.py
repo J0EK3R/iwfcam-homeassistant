@@ -6,8 +6,8 @@ from homeassistant.const import CONF_HOST
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import CONF_UID, DOMAIN
-from .coordinator import IWFCamCoordinator
+from .const import CONF_FIRMWARE, CONF_UID, DOMAIN
+from .coordinator import IWFCamCoordinator, device_connections
 
 
 class IWFCamEntity(CoordinatorEntity[IWFCamCoordinator]):
@@ -23,9 +23,12 @@ class IWFCamEntity(CoordinatorEntity[IWFCamCoordinator]):
         self._attr_unique_id = f"{uid}_{key}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, uid)},
+            # MAC as network connection: merges with the router's device (FRITZ!Box Tools).
+            connections=device_connections(entry),
             name=entry.title,
             manufacturer="iWFCam",
             model=f"UID prefix {uid[:3]}" if entry.data.get(CONF_UID) else None,
+            sw_version=entry.data.get(CONF_FIRMWARE),
             serial_number=entry.data.get(CONF_UID),
             configuration_url=None,  # the camera has no web interface
         )

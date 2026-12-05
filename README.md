@@ -22,10 +22,11 @@ are not decoded yet; the integration contains the tools to decode them, see
 | Sync time (button) | Sets the camera clock to the Home Assistant time (also done at the start of every session). |
 | `iwfcam.send_raw_command` (service) | Sends any control command (class, sub command, hex payload) and returns the camera's answers. For decoding the app's commands. |
 | Diagnostics download | Contains the last 200 control records the camera sent (hex and text). |
+| Device | Firmware version and MAC address from the camera's info service (UDP 17900). With the MAC, Home Assistant merges the camera with the device of a router integration (FRITZ!Box Tools, UniFi, ...) automatically. |
 | Config flow | IP address or network search, password (empty = try `8888` and the empty password), re-authentication when the password changes. |
 
 Planned, once decoded from captures: IR light / night vision, camera password, sleep mode, flip/mirror, image
-settings, reboot, Wi-Fi signal and firmware sensors.
+settings, reboot, Wi-Fi signal.
 
 ## Installation
 
@@ -98,7 +99,8 @@ pytest -q
 ```
 
 The tests run the protocol client and the integration against an in-process fake camera on 127.0.0.1.
-`tools/decode_capture.py` decodes pcap/pcapng captures of the app (no extra packages needed).
+`tools/decode_capture.py` decodes pcap/pcapng captures of the app, `tools/probe_commands.py <camera-ip>` sends the
+app's read requests to a camera and prints the answers (both need no extra packages).
 
 ## License
 

@@ -23,13 +23,22 @@ from .const import (
     ATTR_PAYLOAD,
     ATTR_SUB,
     ATTR_WAIT,
+    CONF_FIRMWARE,
     CONF_IDLE_TIMEOUT,
+    CONF_MAC,
     CONF_UID,
     DEFAULT_IDLE_TIMEOUT,
     DOMAIN,
     SERVICE_SEND_RAW_COMMAND,
 )
-from .coordinator import IWFCamConfigEntry, IWFCamCoordinator, IWFCamData
+from .coordinator import (
+    DEVICE_INFO_TIMEOUT,
+    IWFCamConfigEntry,
+    IWFCamCoordinator,
+    IWFCamData,
+    async_query_device_info,
+    async_register_device,
+)
 from .protocol import IWFCamClient, LoginError
 
 _LOGGER = logging.getLogger(__name__)
@@ -112,12 +121,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
         uid=entry.data.get(CONF_UID),
         idle_timeout=float(entry.options.get(CONF_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT)),
     )
+    # Learn the MAC before the device is created (no login needed), so the
+    # camera joins the router's device (FRITZ!Box Tools) from the start.
+    if not entry.data.get(CONF_MAC):
+        try:
+            details = await async_query_device_info(entry.data[CONF_HOST], timeout=DEVICE_INFO_TIMEOUT)
+        except (TimeoutError, OSError):
+            details = None  # offline: the coordinator retries and reloads later
+        if details is not None:
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, CONF_MAC: details.mac, CONF_FIRMWARE: details.firmware}
+            )
+    # Register the device first (with the MAC), so the link to the router's
+    # device exists even while the camera is offline.
+    async_register_device(hass, entry)
     coordinator = IWFCamCoordinator(hass, entry, client)
     # A camera that is offline at startup is no error: entities stay
     # unavailable until it answers again (ConfigEntryNotReady would retry
     # with growing delays and hide the entities).
     await coordinator.async_refresh()
-    entry.runtime_data = IWFCamData(client=client, coordinator=coordinator)
+    entry.runtime_data = IWFCamData(client=client, coordinator=coordinator, options=dict(entry.options))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
@@ -132,8 +155,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> b
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: IWFCamConfigEntry) -> None:
-    """Reload the entry when its options changed."""
-    await hass.config_entries.async_reload(entry.entry_id)
+    """Reload the entry when its options changed.
+
+    The listener also fires when the coordinator stores MAC and firmware in
+    entry.data; that needs no reload, so only option changes count.
+    """
+    if dict(entry.options) != entry.runtime_data.options:
+        await hass.config_entries.async_reload(entry.entry_id)
 
 
 def _printable(data: bytes) -> str:

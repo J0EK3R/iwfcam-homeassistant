@@ -9,6 +9,8 @@ DOMAIN: Final = "iwfcam"
 
 # Config entry data keys (CONF_HOST and CONF_PASSWORD come from homeassistant.const).
 CONF_UID: Final = "uid"
+CONF_MAC: Final = "mac"  # from the UDP 17900 device info, links the router device
+CONF_FIRMWARE: Final = "firmware"
 
 # Option keys.
 CONF_STREAM_SOURCE: Final = "stream_source"  # optional RTSP URL, e.g. go2rtc output
