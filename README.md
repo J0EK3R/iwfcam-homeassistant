@@ -26,6 +26,9 @@ settings, reboot, Wi-Fi signal and firmware sensors.
 
 ## Installation
 
+The integration icon is shipped in `custom_components/iwfcam/brand/` (source: `docs/brand/icon.svg`). Home Assistant
+2026.3 and newer shows it automatically; older versions show the generic placeholder.
+
 ### HACS (custom repository)
 
 1. HACS -> three-dot menu -> Custom repositories -> `https://github.com/J0EK3R/iwfcam-homeassistant`, type
