@@ -1,0 +1,29 @@
+"""Pure asyncio implementation of the iWFCam LAN protocol ("TEG").
+
+This package has no Home Assistant dependency, so it can be tested and reused on
+its own. It is a port of the protocol part of the Go project
+https://github.com/J0EK3R/iwfcam-bridge (``internal/protocol``). No vendor
+server is ever contacted.
+"""
+
+from .client import ClientStats, IWFCamClient, LoggedControl
+from .control import ControlRecord
+from .login import AuthError, LoginError, LoginTimeoutError, SessionsFullError
+from .password import MAX_PASSWORD_LEN, PasswordTooLongError
+from .search import CameraInfo, CameraNotFoundError, async_search
+
+__all__ = [
+    "MAX_PASSWORD_LEN",
+    "AuthError",
+    "CameraInfo",
+    "CameraNotFoundError",
+    "ClientStats",
+    "ControlRecord",
+    "IWFCamClient",
+    "LoggedControl",
+    "LoginError",
+    "LoginTimeoutError",
+    "PasswordTooLongError",
+    "SessionsFullError",
+    "async_search",
+]

@@ -1,0 +1,141 @@
+"""The iWFCam integration.
+
+Talks to an iWFCam camera on the local network only (UDP "TEG" protocol, no
+cloud). The protocol implementation lives in the ``protocol`` sub package and is
+a port of https://github.com/J0EK3R/iwfcam-bridge.
+"""
+
+from __future__ import annotations
+
+import logging
+
+import voluptuous as vol
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, Platform
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.typing import ConfigType
+
+from .const import (
+    ATTR_CLASS,
+    ATTR_CONFIG_ENTRY_ID,
+    ATTR_PAYLOAD,
+    ATTR_SUB,
+    ATTR_WAIT,
+    CONF_IDLE_TIMEOUT,
+    CONF_UID,
+    DEFAULT_IDLE_TIMEOUT,
+    DOMAIN,
+    SERVICE_SEND_RAW_COMMAND,
+)
+from .coordinator import IWFCamConfigEntry, IWFCamCoordinator, IWFCamData
+from .protocol import IWFCamClient, LoginError
+
+_LOGGER = logging.getLogger(__name__)
+
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.CAMERA,
+    Platform.SENSOR,
+]
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+# Schema of the raw command service. Class and sub command are u32 values; the
+# payload is given as hex (spaces and colons allowed, e.g. "01 00 00 00").
+SEND_RAW_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_CONFIG_ENTRY_ID): cv.string,
+        vol.Required(ATTR_CLASS): vol.All(vol.Coerce(int), vol.Range(min=0, max=0xFFFFFFFF)),
+        vol.Required(ATTR_SUB): vol.All(vol.Coerce(int), vol.Range(min=0, max=0xFFFFFFFF)),
+        vol.Optional(ATTR_PAYLOAD, default=""): cv.string,
+        vol.Optional(ATTR_WAIT, default=2.0): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=10)),
+    }
+)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the services (once, independent of config entries)."""
+
+    async def async_send_raw(call: ServiceCall) -> ServiceResponse:
+        """Send a control command and return what the camera answered."""
+        entry = hass.config_entries.async_get_entry(call.data[ATTR_CONFIG_ENTRY_ID])
+        if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="entry_not_loaded"
+            )
+        try:
+            payload = bytes.fromhex(
+                call.data[ATTR_PAYLOAD].replace(" ", "").replace(":", "").replace("0x", "")
+            )
+        except ValueError as err:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="invalid_payload"
+            ) from err
+        client: IWFCamClient = entry.runtime_data.client
+        try:
+            records = await client.async_send_raw(
+                call.data[ATTR_CLASS], call.data[ATTR_SUB], payload, call.data[ATTR_WAIT]
+            )
+        except (OSError, LoginError, ConnectionError, TimeoutError) as err:
+            raise HomeAssistantError(f"command failed: {err}") from err
+        return {
+            "records": [
+                {
+                    "type": rec.type,  # 1 = camera originated command, 2 = answer
+                    "class": rec.cls,
+                    "sub": rec.sub,
+                    "payload_hex": rec.payload.hex(" "),
+                    "payload_text": _printable(rec.payload),
+                }
+                for rec in records
+            ]
+        }
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SEND_RAW_COMMAND,
+        async_send_raw,
+        schema=SEND_RAW_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bool:
+    """Set up one camera from a config entry."""
+    client = IWFCamClient(
+        entry.data[CONF_HOST],
+        entry.data.get(CONF_PASSWORD),  # None: try 8888 and the empty password
+        uid=entry.data.get(CONF_UID),
+        idle_timeout=float(entry.options.get(CONF_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT)),
+    )
+    coordinator = IWFCamCoordinator(hass, entry, client)
+    # A camera that is offline at startup is no error: entities stay
+    # unavailable until it answers again (ConfigEntryNotReady would retry
+    # with growing delays and hide the entities).
+    await coordinator.async_refresh()
+    entry.runtime_data = IWFCamData(client=client, coordinator=coordinator)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bool:
+    """Unload a config entry and free the camera session slot."""
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        await entry.runtime_data.client.async_close()
+    return unloaded
+
+
+async def _async_update_listener(hass: HomeAssistant, entry: IWFCamConfigEntry) -> None:
+    """Reload the entry when its options changed."""
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+def _printable(data: bytes) -> str:
+    """Bytes as text with non-printable characters shown as dots."""
+    return "".join(chr(b) if 32 <= b < 127 else "." for b in data)

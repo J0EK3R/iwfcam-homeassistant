@@ -1,0 +1,5 @@
+# Test dependencies. pytest-homeassistant-custom-component pins a matching
+# Home Assistant version; PyTurboJPEG is imported by HA's camera component.
+pytest-homeassistant-custom-component
+PyTurboJPEG
+ruff

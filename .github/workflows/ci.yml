@@ -1,0 +1,54 @@
+# CI workflow for iwfcam-homeassistant.
+#
+# Runs on every push to main and on every pull request:
+#   - lint (ruff) and tests (pytest with the Home Assistant test harness),
+#   - hassfest: Home Assistant's own validation of manifest, strings, services,
+#   - HACS validation, so the repository can be added as a custom repository.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Read-only token: CI never needs to write anything to the repository.
+permissions:
+  contents: read
+
+# A newer run for the same ref makes the older, still running one obsolete.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements_test.txt
+      - name: Install test dependencies
+        run: pip install -r requirements_test.txt
+      - name: Lint
+        run: ruff check .
+      - name: Tests
+        run: pytest -q
+
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master
+
+  hacs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: hacs/action@main
+        with:
+          category: integration
+          # Brands entry and repository topics are set up later.
+          ignore: brands topics

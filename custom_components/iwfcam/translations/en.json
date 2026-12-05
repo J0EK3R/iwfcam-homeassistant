@@ -1,0 +1,118 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "iWFCam camera",
+        "description": "The camera is reached on the local network only. Disable its sleep mode in the app, otherwise it does not answer.",
+        "data": {
+          "host": "IP address",
+          "password": "Camera password"
+        },
+        "data_description": {
+          "host": "Leave empty to search the network.",
+          "password": "Leave empty to try the factory password 8888 and the empty password. At most 15 characters."
+        }
+      },
+      "pick": {
+        "title": "Choose a camera",
+        "data": {
+          "uid": "Camera"
+        }
+      },
+      "reauth_confirm": {
+        "title": "New camera password",
+        "description": "The camera at {host} rejected the stored password.",
+        "data": {
+          "password": "Camera password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "The camera does not answer. Check the address and that sleep mode is off.",
+      "invalid_auth": "The camera rejected the password.",
+      "sessions_full": "All 8 session slots of the camera are in use. Try again in a minute.",
+      "password_too_long": "The password can have at most 15 characters.",
+      "no_cameras": "No (new) camera answered the network search. Enter the IP address.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "already_configured": "This camera is already configured.",
+      "reauth_successful": "The password was updated.",
+      "wrong_camera": "A different camera answered at this address."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "iWFCam options",
+        "data": {
+          "stream_source": "Stream source (RTSP URL)",
+          "idle_timeout": "Session idle timeout"
+        },
+        "data_description": {
+          "stream_source": "Optional H.264 stream of the go2rtc bridge, e.g. rtsp://127.0.0.1:8554/cam1_h264. Enables WebRTC/HLS in the camera dialog.",
+          "idle_timeout": "The camera session is closed after this many seconds without viewers."
+        }
+      }
+    }
+  },
+  "entity": {
+    "button": {
+      "sync_time": {
+        "name": "Sync time"
+      }
+    },
+    "sensor": {
+      "session": {
+        "name": "Session",
+        "state": {
+          "idle": "Idle",
+          "connected": "Connected",
+          "streaming": "Streaming"
+        }
+      },
+      "session_port": {
+        "name": "Session port"
+      },
+      "video_frames": {
+        "name": "Video frames"
+      }
+    }
+  },
+  "exceptions": {
+    "entry_not_loaded": {
+      "message": "The camera entry is not loaded."
+    },
+    "invalid_payload": {
+      "message": "The payload must be hex bytes, e.g. \"01 00 00 00\"."
+    }
+  },
+  "services": {
+    "send_raw_command": {
+      "name": "Send raw command",
+      "description": "Sends a control record (class, sub command, payload) to the camera and returns every control record it sends back. For decoding the app's commands; unknown commands can change camera settings.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Camera",
+          "description": "The camera to send the command to."
+        },
+        "command_class": {
+          "name": "Class",
+          "description": "Command class (u32 at record offset 0x0c)."
+        },
+        "sub_command": {
+          "name": "Sub command",
+          "description": "Sub command (u32 at record offset 0x10)."
+        },
+        "payload": {
+          "name": "Payload",
+          "description": "Payload as hex bytes."
+        },
+        "wait": {
+          "name": "Wait",
+          "description": "How long to collect the camera's answers."
+        }
+      }
+    }
+  }
+}

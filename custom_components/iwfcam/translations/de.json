@@ -1,0 +1,118 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "iWFCam-Kamera",
+        "description": "Die Kamera wird nur im lokalen Netz angesprochen. Schalte den Schlafmodus in der App aus, sonst antwortet sie nicht.",
+        "data": {
+          "host": "IP-Adresse",
+          "password": "Kamera-Passwort"
+        },
+        "data_description": {
+          "host": "Leer lassen, um das Netz zu durchsuchen.",
+          "password": "Leer lassen, um das Werkspasswort 8888 und das leere Passwort zu probieren. Höchstens 15 Zeichen."
+        }
+      },
+      "pick": {
+        "title": "Kamera auswählen",
+        "data": {
+          "uid": "Kamera"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Neues Kamera-Passwort",
+        "description": "Die Kamera unter {host} hat das gespeicherte Passwort abgelehnt.",
+        "data": {
+          "password": "Kamera-Passwort"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Die Kamera antwortet nicht. Prüfe die Adresse und ob der Schlafmodus aus ist.",
+      "invalid_auth": "Die Kamera hat das Passwort abgelehnt.",
+      "sessions_full": "Alle 8 Sitzungsplätze der Kamera sind belegt. Versuche es in einer Minute erneut.",
+      "password_too_long": "Das Passwort darf höchstens 15 Zeichen haben.",
+      "no_cameras": "Bei der Netzwerksuche hat keine (neue) Kamera geantwortet. Gib die IP-Adresse ein.",
+      "unknown": "Unerwarteter Fehler."
+    },
+    "abort": {
+      "already_configured": "Diese Kamera ist bereits eingerichtet.",
+      "reauth_successful": "Das Passwort wurde aktualisiert.",
+      "wrong_camera": "Unter dieser Adresse hat eine andere Kamera geantwortet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "iWFCam-Optionen",
+        "data": {
+          "stream_source": "Stream-Quelle (RTSP-URL)",
+          "idle_timeout": "Leerlauf-Timeout der Sitzung"
+        },
+        "data_description": {
+          "stream_source": "Optional der H.264-Stream der go2rtc-Bridge, z. B. rtsp://127.0.0.1:8554/cam1_h264. Aktiviert WebRTC/HLS im Kameradialog.",
+          "idle_timeout": "Die Kamerasitzung wird nach so vielen Sekunden ohne Zuschauer geschlossen."
+        }
+      }
+    }
+  },
+  "entity": {
+    "button": {
+      "sync_time": {
+        "name": "Uhrzeit stellen"
+      }
+    },
+    "sensor": {
+      "session": {
+        "name": "Sitzung",
+        "state": {
+          "idle": "Inaktiv",
+          "connected": "Verbunden",
+          "streaming": "Streamt"
+        }
+      },
+      "session_port": {
+        "name": "Sitzungsport"
+      },
+      "video_frames": {
+        "name": "Videobilder"
+      }
+    }
+  },
+  "exceptions": {
+    "entry_not_loaded": {
+      "message": "Der Kamera-Eintrag ist nicht geladen."
+    },
+    "invalid_payload": {
+      "message": "Die Nutzdaten müssen Hex-Bytes sein, z. B. \"01 00 00 00\"."
+    }
+  },
+  "services": {
+    "send_raw_command": {
+      "name": "Rohbefehl senden",
+      "description": "Sendet einen Steuerdatensatz (Klasse, Unterbefehl, Nutzdaten) an die Kamera und gibt alle Steuerdatensätze zurück, die sie zurückschickt. Zum Entschlüsseln der App-Befehle; unbekannte Befehle können Kameraeinstellungen ändern.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Kamera",
+          "description": "Die Kamera, an die der Befehl geht."
+        },
+        "command_class": {
+          "name": "Klasse",
+          "description": "Befehlsklasse (u32 an Offset 0x0c des Datensatzes)."
+        },
+        "sub_command": {
+          "name": "Unterbefehl",
+          "description": "Unterbefehl (u32 an Offset 0x10 des Datensatzes)."
+        },
+        "payload": {
+          "name": "Nutzdaten",
+          "description": "Nutzdaten als Hex-Bytes."
+        },
+        "wait": {
+          "name": "Wartezeit",
+          "description": "Wie lange Antworten der Kamera gesammelt werden."
+        }
+      }
+    }
+  }
+}

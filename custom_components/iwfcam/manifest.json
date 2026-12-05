@@ -1,0 +1,14 @@
+{
+  "domain": "iwfcam",
+  "name": "iWFCam",
+  "codeowners": ["@J0EK3R"],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/J0EK3R/iwfcam-homeassistant",
+  "integration_type": "device",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/J0EK3R/iwfcam-homeassistant/issues",
+  "loggers": ["custom_components.iwfcam"],
+  "requirements": [],
+  "version": "0.1.0"
+}

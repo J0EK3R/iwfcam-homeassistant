@@ -1,0 +1,37 @@
+"""Constants of the iWFCam integration."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Final
+
+DOMAIN: Final = "iwfcam"
+
+# Config entry data keys (CONF_HOST and CONF_PASSWORD come from homeassistant.const).
+CONF_UID: Final = "uid"
+
+# Option keys.
+CONF_STREAM_SOURCE: Final = "stream_source"  # optional RTSP URL, e.g. go2rtc output
+CONF_IDLE_TIMEOUT: Final = "idle_timeout"  # seconds a session stays open without demand
+
+DEFAULT_IDLE_TIMEOUT: Final = 30
+MIN_IDLE_TIMEOUT: Final = 10
+MAX_IDLE_TIMEOUT: Final = 600
+
+# How often the camera is searched for (availability, current session port).
+SCAN_INTERVAL: Final = timedelta(seconds=30)
+
+# Search timeout of the availability poll (seconds).
+POLL_SEARCH_TIMEOUT: Final = 3.0
+
+# Frame interval of the MJPEG stream served by Home Assistant (seconds).
+# The tested camera delivers about 14 frames per second.
+FRAME_INTERVAL: Final = 0.07
+
+# Services.
+SERVICE_SEND_RAW_COMMAND: Final = "send_raw_command"
+ATTR_CONFIG_ENTRY_ID: Final = "config_entry_id"
+ATTR_CLASS: Final = "command_class"
+ATTR_SUB: Final = "sub_command"
+ATTR_PAYLOAD: Final = "payload"
+ATTR_WAIT: Final = "wait"
