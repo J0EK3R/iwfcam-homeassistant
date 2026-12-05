@@ -2,12 +2,30 @@
 
 from __future__ import annotations
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import CONF_FIRMWARE, CONF_UID, DOMAIN
-from .coordinator import IWFCamCoordinator, device_connections
+from .const import CONF_FIRMWARE, CONF_HW_VERSION, CONF_UID, DOMAIN
+from .coordinator import IWFCamCoordinator, IWFCamStatusCoordinator, device_connections
+
+
+def _device_info(entry: ConfigEntry) -> DeviceInfo:
+    """Device of one camera; identical for every entity of the entry."""
+    uid = entry.data.get(CONF_UID) or entry.entry_id
+    return DeviceInfo(
+        identifiers={(DOMAIN, uid)},
+        # MAC as network connection: merges with the router's device (FRITZ!Box Tools).
+        connections=device_connections(entry),
+        name=entry.title,
+        manufacturer="iWFCam",
+        model=f"UID prefix {uid[:3]}" if entry.data.get(CONF_UID) else None,
+        sw_version=entry.data.get(CONF_FIRMWARE),
+        hw_version=entry.data.get(CONF_HW_VERSION),
+        serial_number=entry.data.get(CONF_UID),
+        configuration_url=None,  # the camera has no web interface
+    )
 
 
 class IWFCamEntity(CoordinatorEntity[IWFCamCoordinator]):
@@ -21,17 +39,7 @@ class IWFCamEntity(CoordinatorEntity[IWFCamCoordinator]):
         uid = entry.data.get(CONF_UID) or entry.entry_id
         self.client = coordinator.client
         self._attr_unique_id = f"{uid}_{key}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, uid)},
-            # MAC as network connection: merges with the router's device (FRITZ!Box Tools).
-            connections=device_connections(entry),
-            name=entry.title,
-            manufacturer="iWFCam",
-            model=f"UID prefix {uid[:3]}" if entry.data.get(CONF_UID) else None,
-            sw_version=entry.data.get(CONF_FIRMWARE),
-            serial_number=entry.data.get(CONF_UID),
-            configuration_url=None,  # the camera has no web interface
-        )
+        self._attr_device_info = _device_info(entry)
         self._host = entry.data[CONF_HOST]
 
     async def async_added_to_hass(self) -> None:
@@ -43,3 +51,29 @@ class IWFCamEntity(CoordinatorEntity[IWFCamCoordinator]):
     def available(self) -> bool:
         """Available when the last search succeeded or a session is open."""
         return super().available or self.client.connected
+
+
+class IWFCamStatusEntity(CoordinatorEntity[IWFCamStatusCoordinator]):
+    """Entity fed by the status coordinator (battery, sleep mode, Wi-Fi).
+
+    Unavailable while the last status poll failed or the value is not known yet
+    (for example the charging flag before the first battery push).
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: IWFCamStatusCoordinator, key: str) -> None:
+        super().__init__(coordinator)
+        entry = coordinator.config_entry
+        uid = entry.data.get(CONF_UID) or entry.entry_id
+        self._attr_unique_id = f"{uid}_{key}"
+        self._attr_device_info = _device_info(entry)
+
+    @property
+    def available(self) -> bool:
+        """Available when the status poll works and this value is known."""
+        return super().available and self._status_value() is not None
+
+    def _status_value(self):
+        """The raw value of this entity from the merged status (None = unknown)."""
+        raise NotImplementedError

@@ -5,7 +5,7 @@
         "title": "iWFCam-Kamera",
         "description": "Die Kamera wird nur im lokalen Netz angesprochen. Schalte den Schlafmodus in der App aus, sonst antwortet sie nicht.",
         "data": {
-          "host": "IP-Adresse",
+          "host": "IP-Adresse oder Hostname",
           "password": "Kamera-Passwort"
         },
         "data_description": {
@@ -76,6 +76,23 @@
       },
       "video_frames": {
         "name": "Videobilder"
+      },
+      "battery": {
+        "name": "Akku"
+      },
+      "battery_voltage": {
+        "name": "Akkuspannung"
+      },
+      "wifi_signal": {
+        "name": "WLAN-Signal"
+      }
+    },
+    "binary_sensor": {
+      "charging": {
+        "name": "Lädt"
+      },
+      "sleep_mode": {
+        "name": "Schlafmodus"
       }
     }
   },
@@ -85,6 +102,15 @@
     },
     "invalid_payload": {
       "message": "Die Nutzdaten müssen Hex-Bytes sein, z. B. \"01 00 00 00\"."
+    },
+    "blocked_command": {
+      "message": "Dieser Befehl versetzt die Kamera in den Schlafmodus. Sie wäre dann im Netz nicht mehr erreichbar, deshalb ist er gesperrt."
+    }
+  },
+  "issues": {
+    "sleep_mode_enabled": {
+      "title": "Schlafmodus ist bei {name} aktiv",
+      "description": "Bei der Kamera {name} ist der Schlafmodus eingeschaltet. Nach der Ruhezeit schläft sie ein, antwortet dann nicht mehr und streamt nicht mehr im lokalen Netz und lässt sich von Home Assistant nicht aufwecken. Schalte den Schlafmodus in der Kamera-App aus. Diese Integration ändert nie Kameraeinstellungen selbst; der Hinweis verschwindet, sobald die Kamera den Schlafmodus als aus meldet."
     }
   },
   "services": {

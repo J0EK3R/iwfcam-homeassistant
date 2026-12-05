@@ -5,7 +5,7 @@
         "title": "iWFCam camera",
         "description": "The camera is reached on the local network only. Disable its sleep mode in the app, otherwise it does not answer.",
         "data": {
-          "host": "IP address",
+          "host": "IP address or host name",
           "password": "Camera password"
         },
         "data_description": {
@@ -76,6 +76,23 @@
       },
       "video_frames": {
         "name": "Video frames"
+      },
+      "battery": {
+        "name": "Battery"
+      },
+      "battery_voltage": {
+        "name": "Battery voltage"
+      },
+      "wifi_signal": {
+        "name": "Wi-Fi signal"
+      }
+    },
+    "binary_sensor": {
+      "charging": {
+        "name": "Charging"
+      },
+      "sleep_mode": {
+        "name": "Sleep mode"
       }
     }
   },
@@ -85,6 +102,15 @@
     },
     "invalid_payload": {
       "message": "The payload must be hex bytes, e.g. \"01 00 00 00\"."
+    },
+    "blocked_command": {
+      "message": "This command puts the camera to sleep. It would no longer be reachable over the network, so it is blocked."
+    }
+  },
+  "issues": {
+    "sleep_mode_enabled": {
+      "title": "Sleep mode is enabled on {name}",
+      "description": "The camera {name} has sleep mode enabled. After its idle time it goes to sleep, then it no longer answers or streams over the local network and cannot be woken from Home Assistant. Disable sleep mode in the camera app. This integration never changes camera settings itself; this notice disappears when the camera reports sleep mode as off."
     }
   },
   "services": {

@@ -19,6 +19,13 @@ the stream switched off (live mask 0, sent twice) before the socket closes.
 Every control record the camera sends (type 1 and 2) is kept in a ring buffer
 (:attr:`IWFCamClient.control_log`). Home Assistant exposes it in the
 diagnostics download, which is the main tool for decoding the app's commands.
+The battery push (every ~2 s) and the payload of the Wi-Fi record (it lists
+neighbouring WLAN names) are kept out of that log.
+
+Status values (battery, sleep mode, Wi-Fi signal, versions) are merged into
+:attr:`IWFCamClient.status` whenever a status record arrives, pushed or
+requested. :meth:`IWFCamClient.async_read_status` requests them with a short
+session that is closed again right away unless somebody else needs it.
 """
 
 from __future__ import annotations
@@ -69,7 +76,21 @@ from .packet import (
     split_records,
 )
 from .password import DEFAULT_CAMERA_PASSWORD, MAX_PASSWORD_LEN, PasswordTooLongError, password_field
-from .search import CameraInfo, async_search
+from .search import CameraInfo, CameraNotFoundError, async_search, resolve_host
+from .status import (
+    CLASS_BATTERY,
+    CLASS_DEVICE_INFO,
+    CLASS_POWER,
+    CLASS_WIFI,
+    SUB_BATTERY,
+    SUB_DEVICE_INFO,
+    SUB_POWER_READ,
+    SUB_WIFI,
+    CameraStatus,
+    build_status_request,
+    decode_status_record,
+    is_blocked_command,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,6 +108,13 @@ DEFAULT_IDLE_TIMEOUT = 30.0
 # A cached frame younger than this is good enough for a snapshot.
 FRESH_FRAME_AGE = 1.0
 
+# How long a status poll waits for the answers (seconds). The battery push comes
+# every ~2 s, so this is enough; partial results are accepted.
+STATUS_WAIT = 4.0
+
+# Answers a status poll waits for (besides one battery push on the session).
+_STATUS_AWAITED = ((CLASS_POWER, SUB_POWER_READ), (CLASS_WIFI, SUB_WIFI))
+
 
 @dataclass(slots=True)
 class LoggedControl:
@@ -94,7 +122,8 @@ class LoggedControl:
 
     time: float  # unix time
     direction: str  # "rx" (camera -> us) or "tx" (us -> camera, raw commands only)
-    record: ControlRecord
+    record: ControlRecord  # payload is empty for records that must not be logged (see length)
+    length: int  # real payload length, also when the payload itself is not kept
 
 
 @dataclass(slots=True)
@@ -144,6 +173,7 @@ class _Session:
     login_waiter: asyncio.Future | None = None
     collectors: list[list[ControlRecord]] = field(default_factory=list)
     opus_warned: bool = False
+    battery_seen: bool = False  # a battery push arrived on this session
     runner: asyncio.Task | None = None
     closed: bool = False
 
@@ -229,16 +259,25 @@ class _Session:
             self.client.stats.bad_records += 1
             return
         self.client.stats.control_records += 1
+        self.client._on_status_record(rec)  # merges status records (no-op for others)
         if rec.cls == CLASS_HEARTBEAT:
             # Heartbeat answers would flood the log; keep them out of it.
             for c in self.collectors:
                 c.append(rec)
             return
+        if (rec.cls, rec.sub) == (CLASS_BATTERY, SUB_BATTERY):
+            # Pushed every ~2 s: would flood the ring buffer and the debug log.
+            self.battery_seen = True
+            for c in self.collectors:
+                c.append(rec)
+            return
         if rec.cls == CLASS_LIVE and rec.sub == SUB_STREAM_PARAMS:
             self.client.stream_params = rec.payload
+        # The Wi-Fi record lists neighbouring WLAN names: log its size only.
+        private = (rec.cls, rec.sub) == (CLASS_WIFI, SUB_WIFI)
         _LOGGER.debug(
             "control record rx type=%d class=0x%x sub=0x%x len=%d payload=%s",
-            rec.type, rec.cls, rec.sub, len(rec.payload), rec.payload.hex(),
+            rec.type, rec.cls, rec.sub, len(rec.payload), "<not logged>" if private else rec.payload.hex(),
         )
         self.client._log_control("rx", rec)
         for c in self.collectors:
@@ -344,6 +383,9 @@ class IWFCamClient:
         self._lock = asyncio.Lock()  # serialises opening sessions
         self._frame_waiters: list[asyncio.Future] = []
         self._listeners: list[Callable[[], None]] = []
+        self._status_listeners: list[Callable[[], None]] = []
+        self.status = CameraStatus()  # merged status values, filled by status records
+        self.address: str | None = None  # IPv4 address of ``host`` from the last search
 
     # ------------------------------------------------------------ properties
 
@@ -367,6 +409,30 @@ class IWFCamClient:
         self._listeners.append(callback)
         return lambda: self._listeners.remove(callback)
 
+    def add_status_listener(self, callback: Callable[[], None]) -> Callable[[], None]:
+        """Register a callback for changes of :attr:`status`; returns a remover."""
+        self._status_listeners.append(callback)
+        return lambda: self._status_listeners.remove(callback)
+
+    def _on_status_record(self, rec: ControlRecord) -> None:
+        """Merge a status record (pushed or answered) into :attr:`status`.
+
+        Called for every control record; records without status are ignored.
+        Listeners are only called when a value actually changed.
+        """
+        try:
+            update = decode_status_record(rec.cls, rec.sub, rec.payload)
+        except ShortPacketError as err:
+            _LOGGER.debug("ignoring truncated status record 0x%x/%d: %s", rec.cls, rec.sub, err)
+            return
+        if update is None or not self.status.merge(update):
+            return
+        for callback in list(self._status_listeners):
+            try:
+                callback()
+            except Exception:  # noqa: BLE001 - a listener must not break the client
+                _LOGGER.exception("status listener failed")
+
     def _notify(self) -> None:
         for callback in list(self._listeners):
             try:
@@ -378,8 +444,14 @@ class IWFCamClient:
 
     async def async_search(self, timeout: float = 3.0) -> CameraInfo:
         """Search the camera; raises :class:`CameraNotFoundError`."""
+        if self.host:
+            try:
+                # Resolved on every search: the address may change with DHCP.
+                self.address = await resolve_host(self.host)
+            except OSError as err:
+                raise CameraNotFoundError(f"cannot resolve host {self.host!r}: {err}") from err
         found = await async_search(
-            self.host,
+            self.address,
             uid=self.uid,
             port=self._search_port,
             broadcast=self._broadcast,
@@ -426,7 +498,7 @@ class IWFCamClient:
         loop = asyncio.get_running_loop()
         info = await self.async_search(timeout=5.0)
         # Trust the configured address (VLAN, static route) over the reply's.
-        cam_ip = self.host or info.ip
+        cam_ip = self.address or info.ip
         session = _Session(self, info, (cam_ip, info.port))
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -569,15 +641,68 @@ class IWFCamClient:
         session = await self._async_session()
         session.send(build_time_sync(session.id))
 
+    async def async_read_status(self, wait: float = STATUS_WAIT) -> CameraStatus:
+        """Read the camera status (battery, sleep mode, Wi-Fi, versions).
+
+        Uses the open session when there is one and leaves it open. Otherwise
+        a session is opened for the poll and closed again right after it, unless
+        somebody else started to use it meanwhile (stream, snapshot, command).
+        Only the read requests of the allow-list are sent. Partial results are
+        accepted: whatever did not arrive keeps its previous value.
+        Login errors (:class:`AuthError`, :class:`SessionsFullError`, ...) and
+        network errors propagate to the caller.
+        """
+        opened_here = not self.connected
+        session = await self._async_session()
+        demand_mark = session.last_demand  # changes when another user takes the session
+        collected: list[ControlRecord] = []
+        session.collectors.append(collected)
+        try:
+            for cls, sub in self._status_requests():
+                session.send(build_status_request(session.id, cls, sub))
+            await self._wait_for_status(session, collected, wait)
+        finally:
+            if collected in session.collectors:
+                session.collectors.remove(collected)
+            if opened_here and not session.live_mask and session.last_demand == demand_mark:
+                await self.async_close()  # nobody else needs it: free the slot
+        return self.status
+
+    def _status_requests(self) -> list[tuple[int, int]]:
+        """Reads of one poll: power and Wi-Fi always, device info until known."""
+        requests = [(CLASS_POWER, SUB_POWER_READ), (CLASS_WIFI, SUB_WIFI)]
+        if self.status.hardware is None or self.status.firmware is None:
+            requests.append((CLASS_DEVICE_INFO, SUB_DEVICE_INFO))
+        return requests
+
+    @staticmethod
+    async def _wait_for_status(session: _Session, collected: list[ControlRecord], timeout: float) -> None:
+        """Wait for the power and Wi-Fi answers and a battery push, at most ``timeout`` s.
+
+        A battery push that arrived before the poll registered its collector
+        counts too (it is already merged into the status).
+        """
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            seen = {(r.cls, r.sub) for r in collected}
+            if session.battery_seen and all(a in seen for a in _STATUS_AWAITED):
+                return
+            await asyncio.sleep(0.05)
+
     async def async_send_raw(
         self, cls: int, sub: int, payload: bytes = b"", wait: float = 2.0
     ) -> list[ControlRecord]:
         """Send an arbitrary control command and collect what comes back.
 
+        Class 0x22 / sub 5 (request sleep) is refused with ``ValueError``: the
+        camera would stop answering on the LAN and cannot be woken from here.
+
         Returns every control record (type 1 and 2) the camera sent within
         ``wait`` seconds, heartbeat answers excluded unless ``cls`` is the
         heartbeat class. Meant for decoding the app's commands.
         """
+        if is_blocked_command(cls, sub):
+            raise ValueError(f"command 0x{cls:x} / 0x{sub:x} is blocked (puts the camera to sleep)")
         session = await self._async_session()
         collected: list[ControlRecord] = []
         session.collectors.append(collected)
@@ -594,8 +719,15 @@ class IWFCamClient:
         return collected
 
     def _log_control(self, direction: str, record: ControlRecord) -> None:
-        """Append a control record to the diagnostics log."""
-        self.control_log.append(LoggedControl(time.time(), direction, record))
+        """Append a control record to the diagnostics log.
+
+        The payload of the Wi-Fi record (neighbouring WLAN names) is dropped;
+        only its length is kept.
+        """
+        length = len(record.payload)
+        if direction == "rx" and (record.cls, record.sub) == (CLASS_WIFI, SUB_WIFI):
+            record = ControlRecord(record.type, record.session, record.cls, record.sub, b"", b"")
+        self.control_log.append(LoggedControl(time.time(), direction, record, length))
 
 
 def _local_ip_for(dst: str) -> str | None:

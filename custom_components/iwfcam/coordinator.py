@@ -5,6 +5,10 @@ request (a single small UDP datagram) and stores the reply: the camera is
 online, its UID, and the current session port. While a session is open anyway
 (someone watches the picture) the search is skipped.
 
+A second coordinator (:class:`IWFCamStatusCoordinator`) reads the status values
+(battery, sleep mode, Wi-Fi signal, versions) once a minute with a short session
+and follows the camera's own pushes while a session is open for other reasons.
+
 Once per Home Assistant start (and until it succeeds) it also asks the camera's
 second discovery service (UDP 17900) for MAC address and firmware. The MAC is
 added to the device as network connection: Home Assistant then merges the
@@ -18,12 +22,31 @@ import logging
 from dataclasses import dataclass
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import CONF_FIRMWARE, CONF_MAC, CONF_UID, DOMAIN, POLL_SEARCH_TIMEOUT, SCAN_INTERVAL
-from .protocol import CameraInfo, CameraNotFoundError, IWFCamClient
+from .const import (
+    CONF_FIRMWARE,
+    CONF_HW_VERSION,
+    CONF_MAC,
+    CONF_UID,
+    DOMAIN,
+    POLL_SEARCH_TIMEOUT,
+    SCAN_INTERVAL,
+    STATUS_INTERVAL,
+)
+from .protocol import (
+    AuthError,
+    CameraInfo,
+    CameraNotFoundError,
+    CameraStatus,
+    IWFCamClient,
+    LoginError,
+    SessionsFullError,
+    resolve_host,
+)
 from .protocol.info import DeviceDetails, async_query_device_info
 
 _LOGGER = logging.getLogger(__name__)
@@ -38,6 +61,7 @@ class IWFCamData:
 
     client: IWFCamClient
     coordinator: IWFCamCoordinator
+    status_coordinator: IWFCamStatusCoordinator
     options: dict  # options at setup time; a change of them reloads the entry
 
 
@@ -83,7 +107,8 @@ class IWFCamCoordinator(DataUpdateCoordinator[CameraInfo]):
         if not host:
             return
         try:
-            details = await async_query_device_info(host, timeout=DEVICE_INFO_TIMEOUT)
+            # The device info service needs an address, a host name is resolved first.
+            details = await async_query_device_info(await resolve_host(host), timeout=DEVICE_INFO_TIMEOUT)
         except (TimeoutError, OSError) as err:
             # Not fatal: older firmware may lack the service. Retried next poll.
             _LOGGER.debug("no device info from %s: %s", host, err)
@@ -104,6 +129,74 @@ class IWFCamCoordinator(DataUpdateCoordinator[CameraInfo]):
             self.hass.config_entries.async_schedule_reload(entry.entry_id)
             return
         async_register_device(self.hass, entry)
+
+
+class IWFCamStatusCoordinator(DataUpdateCoordinator[CameraStatus]):
+    """Reads the camera status once a minute and follows its pushes.
+
+    The poll opens a short session only when none is open (see
+    :meth:`IWFCamClient.async_read_status`). While a session is open anyway
+    (somebody watches the picture) the battery push of the camera (~every 2 s)
+    updates the entities without any extra traffic.
+    """
+
+    config_entry: IWFCamConfigEntry
+
+    def __init__(self, hass: HomeAssistant, entry: IWFCamConfigEntry, client: IWFCamClient) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=entry,
+            name=f"{DOMAIN} {entry.title} status",
+            update_interval=STATUS_INTERVAL,
+        )
+        self.client = client
+        # Pushed status records update the entities at once; removed on unload.
+        entry.async_on_unload(client.add_status_listener(self._on_status_push))
+
+    @callback
+    def _on_status_push(self) -> None:
+        """A status record changed the client's status: publish it."""
+        self.async_set_updated_data(self.client.status)
+        self._store_versions(self.client.status)
+
+    async def _async_update_data(self) -> CameraStatus:
+        """Read the status; map login and network errors to coordinator errors."""
+        try:
+            status = await self.client.async_read_status()
+        except AuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except SessionsFullError:
+            # All slots are taken (app, bridge): keep the old values, try again later.
+            _LOGGER.debug("no free session slot for the status poll, keeping old values")
+            return self.client.status
+        except (CameraNotFoundError, LoginError, OSError, TimeoutError) as err:
+            raise UpdateFailed(f"status poll failed: {err}") from err
+        self._store_versions(status)
+        return status
+
+    def _store_versions(self, status: CameraStatus) -> None:
+        """Keep hardware / firmware version in the entry and the device registry.
+
+        Stored in the entry data, so the device keeps them when the camera is
+        offline at the next start. The firmware string of the device info
+        service (UDP 17900) is preferred and only replaced when missing.
+        """
+        entry = self.config_entry
+        data = dict(entry.data)
+        if status.hardware:
+            data[CONF_HW_VERSION] = status.hardware
+        if status.firmware and not data.get(CONF_FIRMWARE):
+            data[CONF_FIRMWARE] = status.firmware
+        if data != dict(entry.data):
+            # No reload: the update listener only reacts to option changes.
+            self.hass.config_entries.async_update_entry(entry, data=data)
+            async_register_device(self.hass, entry)
+
+
+def sleep_issue_id(entry: ConfigEntry) -> str:
+    """Id of the "sleep mode enabled" repair issue of one camera."""
+    return f"sleep_mode_enabled_{entry.entry_id}"
 
 
 def device_connections(entry: ConfigEntry) -> set[tuple[str, str]]:
@@ -140,5 +233,6 @@ def async_register_device(hass: HomeAssistant, entry: ConfigEntry) -> None:
         name=entry.title,
         manufacturer="iWFCam",
         sw_version=entry.data.get(CONF_FIRMWARE),
+        hw_version=entry.data.get(CONF_HW_VERSION),
         serial_number=entry.data.get(CONF_UID),
     )

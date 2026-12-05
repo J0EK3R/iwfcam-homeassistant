@@ -42,6 +42,8 @@ async def async_get_config_entry_diagnostics(
             # Payload of the stream parameter record (class 0 / sub 0x0b).
             "stream_params_hex": client.stream_params.hex(" ") if client.stream_params else None,
         },
+        # Parsed status values; numbers only, no network names.
+        "status": asdict(client.status),
         "stats": asdict(client.stats),
         "control_log": [
             {
@@ -50,7 +52,7 @@ async def async_get_config_entry_diagnostics(
                 "type": e.record.type,
                 "class": f"0x{e.record.cls:x}",
                 "sub": f"0x{e.record.sub:x}",
-                "length": len(e.record.payload),
+                "length": e.length,  # real length, the Wi-Fi payload itself is not kept
                 "payload_hex": e.record.payload.hex(" "),
                 "payload_text": "".join(
                     chr(b) if 32 <= b < 127 else "." for b in e.record.payload

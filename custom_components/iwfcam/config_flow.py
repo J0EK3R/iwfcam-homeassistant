@@ -1,6 +1,6 @@
 """Config flow of the iWFCam integration.
 
-* user: IP address (empty = search the network by broadcast) and password
+* user: IP address or host name (empty = search the network by broadcast) and password
   (empty = try the factory default 8888 and the empty password).
 * pick: choose one camera when the broadcast found several.
 * reauth: new password after the camera rejected the stored one.
@@ -12,6 +12,7 @@ session again (stream off), so no session slot stays occupied.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from collections.abc import Mapping
 from typing import Any
@@ -82,6 +83,19 @@ async def _async_validate(host: str, password: str | None) -> tuple[CameraInfo, 
         raise ValueError("cannot_connect") from err
     finally:
         await client.async_close()
+
+
+def _entry_title(host: str, uid: str) -> str:
+    """Entry title: ``iWFCam <UID>`` for an IP address, ``iWFCam <name>`` for a host name.
+
+    The first label of a host name (``MiniCAM1`` of ``MiniCAM1.fritz.box``) tells
+    several cameras apart in the UI; the camera's own name is not unique.
+    """
+    try:
+        ipaddress.IPv4Address(host)
+    except ValueError:
+        return f"iWFCam {host.split('.')[0]}"
+    return f"iWFCam {uid}"
 
 
 class IWFCamConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -160,7 +174,7 @@ class IWFCamConfigFlow(ConfigFlow, domain=DOMAIN):
         await self.async_set_unique_id(info.uid)
         self._abort_if_unique_id_configured(updates={CONF_HOST: host})
         return self.async_create_entry(
-            title=f"iWFCam {info.uid}",
+            title=_entry_title(host, info.uid),
             # The accepted password is stored, so later logins skip the guessing.
             data={CONF_HOST: host, CONF_PASSWORD: accepted, CONF_UID: info.uid},
         )

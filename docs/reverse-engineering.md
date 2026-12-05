@@ -72,7 +72,89 @@ sensor).
 | Heartbeat | 2 / 0 | `u32 0`, `u16 counter`, `u16 0` | bridge |
 | Time sync | 0x15 / 2 | eight u32: year, month, day, hour, minute, second, unix time, 0 | bridge |
 | Logout | 3 / 1 | none; sent twice before every new login and when the app leaves the camera (same session port afterwards, so no reboot) | app capture |
+| Battery push (camera -> client, every ~2 s) | 0xd / 9 | 20 bytes, see "Status records" | probe output |
+| Read power / sleep configuration | 0x22 / 0 | none; answer 88 bytes | probe output |
+| Read Wi-Fi status and scan list | 0xe / 2 | none; answer 12 + n x 36 bytes | probe output |
+| Read device / network information | 0x1a / 0 | none; answer 132 bytes | probe output |
+| Request sleep (do not send) | 0x22 / 5 | camera stops answering on the LAN | - |
 | Set Wi-Fi (station mode) | 0xe / 3 | 130 bytes: SSID char[64], Wi-Fi password char[64], 2 more bytes; plain text | app capture |
+
+## Status records (read-only)
+
+Decoded from the output of `tools/probe_commands.py` (firmware `1.5.12 A BH&C`). Offsets are payload offsets, all
+integers little endian, bit 0 is the least significant bit. Confidence: **certain** = confirmed by a second
+independent source, **likely** = consistent layout and plausible value but not yet confirmed by a state change,
+**guess** = interpretation only.
+
+General behaviour:
+
+- A read request gets the data as a type 1 record with the same class and sub, followed by an empty type 2 record
+  (acknowledgement). `0xf/2` and `0x22/4` only return the empty acknowledgement.
+- After the login (and the time sync) the camera pushes unprompted: `0x15/0`, `0x13/1`, `0x1a/0`, `0xe/2` and
+  `0xd/9`. The payloads equal the answers to explicit requests.
+- `0xd/9` repeats about every 2 s as long as the session is open.
+- **Never send `0x22` / sub `5`: it puts the camera to sleep, it then no longer answers on the LAN.** The integration
+  reads only `0x22/0`, `0xe/2` and `0x1a/0` and refuses `0x22/5` in the raw command service.
+
+### 0xd / 9 - battery push (20 bytes)
+
+| Offset | Size | Type | Meaning | Confidence |
+| --- | --- | --- | --- | --- |
+| 0x00 | 4 | u32 | version (0) | likely |
+| 0x04 | 4 | u32 | device type (0) | guess |
+| 0x08 | 4 | u32 | report type, 16 = battery / power | likely |
+| 0x0c | 4 | u32 | bits 0-7 battery percent; bit 8 charging / external power | likely / guess |
+| 0x10 | 4 | u32 | battery voltage in mV | likely |
+
+### 0x22 / 0 - power and sleep configuration (88 bytes)
+
+| Offset | Size | Type | Meaning | Confidence |
+| --- | --- | --- | --- | --- |
+| 0x00 | 1 | u8 | version | likely |
+| 0x01 | 1 | u8 | last wake-up reason | guess |
+| 0x02 | 1 | u8 | battery percent | likely |
+| 0x03 | 1 | u8 | PIR wake-up level | guess |
+| 0x04 | 2 | u16 | battery voltage in mV | likely |
+| 0x06 | 2 | u16 | idle time before sleep in s | likely |
+| 0x08 | 4 | u32 | flags: bit 0 sleep mode enabled (matches the camera app setting), bit 2 sleep when the link is idle | likely / guess |
+| 0x0c | 4 | u32 | wake-up timer | guess |
+| 0x10 | 4 | u32 | wake-up capabilities (bit 1 external power detection) | guess |
+| 0x14 | 4 | u32 | wake-up capabilities 2 | guess |
+| 0x18 | 64 | - | reserved (zero) | likely |
+
+### 0xe / 2 - Wi-Fi status and scan list (12 + n x 36 bytes)
+
+| Offset | Size | Type | Meaning | Confidence |
+| --- | --- | --- | --- | --- |
+| 0x00 | 4 | u32 | status bits: bit 0 connected, bit 1 active, bit 2 access point mode | likely |
+| 0x04 | 4 | IPv4 | station address | certain |
+| 0x08 | 4 | u32 | entry count | certain / open |
+| 0x0c + 36 k | 32 | char[32] | network name, NUL padded | certain |
+| +0x20 | 1 | u8 | authentication mode | guess |
+| +0x21 | 1 | u8 | encryption mode | guess |
+| +0x22 | 1 | u8 | signal quality in percent (a percentage, not dBm) | likely |
+| +0x23 | 1 | u8 | 1 = the connected network | likely |
+
+The entry count was 7 while only 6 entries (228 bytes) were present: a parser has to trust the payload length, not the
+count. A mesh network appears once per access point, all of them flagged as connected. The integration takes the best
+signal of the flagged entries and never reads or stores the network names.
+
+### 0x1a / 0 - device and network information (132 bytes)
+
+| Offset | Size | Type | Meaning | Confidence |
+| --- | --- | --- | --- | --- |
+| 0x00 | 32 | char[32] | camera name | certain |
+| 0x20 | 4 | u32 | status LED mode (0 off, 1 on, 2 flashing) | likely / guess |
+| 0x28 | 2 | u16 BE | UDP session port | certain |
+| 0x2b | 1 | u8 | DHCP enabled | likely |
+| 0x2c | 4 | IPv4 | address | certain |
+| 0x30 | 4 | IPv4 | netmask | certain |
+| 0x34 | 4 | IPv4 | gateway | certain |
+| 0x38 | 4 | IPv4 | DNS server | likely |
+| 0x3c | 4 | 4 x u8 | hardware version, e.g. `1.2.0.0` | likely |
+| 0x40 | 4 | 4 x u8 | firmware version, e.g. `1.5.12.0` | certain |
+| 0x44 | 1 | u8 | capability bits | guess |
+| 0x4c | 1 | u8 | extended capability (sleep supported?) | guess |
 
 ## Findings from the first app captures (PCAPdroid, December 2026)
 

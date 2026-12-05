@@ -3,6 +3,11 @@
 It answers searches, checks the login password, streams small MJPEG frames
 fragmented like the real camera (1032-byte chunks, 5-byte trailer) and records
 what the client sent. Modelled on ``internal/fakecam`` of the Go bridge.
+
+It also plays the status records of a real camera: after the time sync it pushes
+device info, Wi-Fi list and battery, then the battery push repeats; the three
+status reads are answered with type 1 records. All values are made up
+(documentation addresses, ``TestNet-*`` network names).
 """
 
 from __future__ import annotations
@@ -35,6 +40,57 @@ from custom_components.iwfcam.protocol.packet import (
     split_records,
 )
 from custom_components.iwfcam.protocol.password import hashed_password
+from custom_components.iwfcam.protocol.status import STATUS_READS
+
+
+def battery_push(percent: int = 100, charging: bool = True, millivolt: int = 4712, report: int = 16) -> bytes:
+    """Payload of a class 0xd / sub 9 battery push (20 bytes)."""
+    value = percent | (0x100 if charging else 0)
+    return struct.pack("<IIIII", 0, 0, report, value, millivolt)
+
+
+def power_config(percent: int = 100, millivolt: int = 4712, idle: int = 15, sleep: bool = False) -> bytes:
+    """Payload of the class 0x22 / sub 0 answer (88 bytes). Bit 2 of the flags is always set."""
+    payload = bytearray(88)
+    payload[2] = percent
+    struct.pack_into("<HHI", payload, 4, millivolt, idle, 4 | (1 if sleep else 0))
+    return bytes(payload)
+
+
+def wifi_record(entries: list[tuple[str, int, bool]] | None = None, declared: int | None = None) -> bytes:
+    """Payload of the class 0xe / sub 2 answer: 12 byte header + 36 byte entries.
+
+    ``entries`` are (network name, signal %, connected flag). ``declared``
+    overrides the entry count in the header (a real camera says 7 for 6 entries).
+    """
+    if entries is None:
+        entries = [
+            ("TestNet-A", 95, True),
+            ("TestNet-A", 46, True),
+            ("TestNet-A", 42, True),
+            ("TestNet-B", 95, False),
+            ("TestNet-B", 46, False),
+            ("TestNet-B", 46, False),
+        ]
+    head = struct.pack("<I4sI", 3, bytes([192, 0, 2, 10]), len(entries) if declared is None else declared)
+    body = b""
+    for name, signal, connected in entries:
+        entry = bytearray(36)
+        entry[: len(name)] = name.encode()
+        entry[0x22] = signal
+        entry[0x23] = 1 if connected else 0
+        body += bytes(entry)
+    return head + body
+
+
+def device_info_record(hardware: tuple[int, ...] = (1, 2, 0, 0), firmware: tuple[int, ...] = (1, 5, 12, 0)) -> bytes:
+    """Payload of the class 0x1a / sub 0 answer (132 bytes) with the version bytes."""
+    payload = bytearray(132)
+    payload[:4] = b"Cam1"
+    payload[0x3C:0x40] = bytes(hardware)
+    payload[0x40:0x44] = bytes(firmware)
+    return bytes(payload)
+
 
 # A tiny but structurally valid JPEG (SOI ... EOI); the client only checks markers.
 FAKE_JPEG = b"\xff\xd8" + b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" + bytes(
@@ -52,6 +108,15 @@ class FakeCamConfig:
     chunk: int = 1032
     # Answer for an unknown command (class, sub) -> payload of a type 2 record.
     replies: dict[tuple[int, int], bytes] = field(default_factory=dict)
+    # Status values reported by the camera (change them while a test runs).
+    percent: int = 100
+    charging: bool = True
+    millivolt: int = 4712
+    sleep_enabled: bool = False
+    # Seconds between battery pushes; 0 (default) = no unprompted status records,
+    # so tests that count control records stay exact. The real camera uses ~2 s.
+    push_period: float = 0.0
+    sessions_full: bool = False  # answer every login with "no free session slot"
 
 
 class _Proto(asyncio.DatagramProtocol):
@@ -88,6 +153,8 @@ class FakeCam:
         self.ack_items = 0
         self.raw_commands: list[tuple[int, int, bytes]] = []
         self.logouts = 0
+        self.status_requests: list[tuple[int, int]] = []  # status reads received
+        self._pusher: asyncio.Task | None = None
 
     async def start(self) -> None:
         loop = asyncio.get_running_loop()
@@ -102,8 +169,9 @@ class FakeCam:
         )
 
     async def stop(self) -> None:
-        if self._streamer:
-            self._streamer.cancel()
+        for task in (self._streamer, self._pusher):
+            if task:
+                task.cancel()
         for p in (self.search, self.session, self.info):
             if p and p.transport:
                 p.transport.close()
@@ -168,11 +236,13 @@ class FakeCam:
         field_ = data[0x20:0x30]
         self.passwords.append(field_)
         text = field_.rstrip(b"\x00").decode()
-        ok = (self.cfg.accept_hashed and text == hashed_password(self.cfg.password)) or (
+        password_ok = (self.cfg.accept_hashed and text == hashed_password(self.cfg.password)) or (
             self.cfg.accept_plain and text == self.cfg.password
         )
+        ok = password_ok and not self.cfg.sessions_full
         resp = bytearray(build_login_header(CMD_CONNECT_RESPONSE, 84)) + bytearray(84)
-        struct.pack_into("<II", resp, 0x14, 0 if ok else 3, 1 if ok else 0)
+        result = 2 if self.cfg.sessions_full else 3  # 2 = all slots in use, 3 = wrong password
+        struct.pack_into("<II", resp, 0x14, 0 if ok else result, 1 if ok else 0)
         if ok:
             self.client = addr
         proto.transport.sendto(bytes(resp), addr)
@@ -183,9 +253,22 @@ class FakeCam:
             return
         if rec.cls == CLASS_LOGOUT:
             self.logouts += 1
+            if self._pusher is not None:
+                self._pusher.cancel()
+                self._pusher = None
             return
         if rec.cls == CLASS_TIME_SYNC:
             self.time_syncs += 1
+            if self.cfg.push_period > 0 and self._pusher is None:
+                self._pusher = asyncio.get_running_loop().create_task(self._push_status(proto))
+            return
+        if (rec.cls, rec.sub) in STATUS_READS:
+            self.status_requests.append((rec.cls, rec.sub))
+            # A payload given in cfg.replies overrides the generated status.
+            payload = self.cfg.replies.get((rec.cls, rec.sub))
+            if payload is None:
+                payload = self._status_payload(rec.cls, rec.sub)
+            self._send_control(proto, rec.cls, rec.sub, payload)
             return
         if rec.cls == CLASS_LIVE and rec.sub == SUB_LIVE:
             mask = struct.unpack_from("<I", rec.payload, 4)[0]
@@ -202,6 +285,30 @@ class FakeCam:
         if reply is not None:
             body = build_control(rec.session, rec.cls, rec.sub, reply)[8:]
             proto.transport.sendto(build_record(RECORD_CONTROL_RESPONSE, body), addr)
+
+    def _status_payload(self, cls: int, sub: int) -> bytes:
+        """Payload of the status record (cls, sub) built from the configured values."""
+        if (cls, sub) == (0x22, 0):
+            return power_config(self.cfg.percent, self.cfg.millivolt, sleep=self.cfg.sleep_enabled)
+        if (cls, sub) == (0xE, 2):
+            return wifi_record()
+        if (cls, sub) == (0x1A, 0):
+            return device_info_record()
+        return battery_push(self.cfg.percent, self.cfg.charging, self.cfg.millivolt)
+
+    def _send_control(self, proto, cls: int, sub: int, payload: bytes) -> None:
+        """Send a type 1 control record to the logged-in client."""
+        body = build_control(0, cls, sub, payload)[8:]
+        if self.client is not None:
+            proto.transport.sendto(build_record(RECORD_CONTROL, body), self.client)
+
+    async def _push_status(self, proto) -> None:
+        """Push device info, Wi-Fi list and battery after login, then the battery repeatedly."""
+        for cls, sub in ((0x1A, 0), (0xE, 2)):
+            self._send_control(proto, cls, sub, self._status_payload(cls, sub))
+        while True:
+            self._send_control(proto, 0xD, 9, self._status_payload(0xD, 9))
+            await asyncio.sleep(self.cfg.push_period)
 
     async def _stream(self, proto) -> None:
         """Send FAKE_JPEG frames, fragmented like the real camera."""

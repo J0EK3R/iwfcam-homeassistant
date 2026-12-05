@@ -51,6 +51,23 @@ class CameraInfo:
     hash_level: int  # item +0x3a: non-zero when the hashed password is understood
 
 
+async def resolve_host(host: str) -> str:
+    """Return the IPv4 address of ``host``.
+
+    An IPv4 literal passes through unchanged; anything else is looked up
+    (for example ``MiniCAM1.fritz.box``). The camera protocol is IPv4 only.
+    Raises ``OSError`` (``socket.gaierror``) when the name cannot be resolved.
+    """
+    try:
+        ipaddress.IPv4Address(host)
+        return host  # already an address, no lookup needed
+    except ValueError:
+        pass
+    loop = asyncio.get_running_loop()
+    infos = await loop.getaddrinfo(host, None, family=socket.AF_INET, type=socket.SOCK_DGRAM)
+    return infos[0][4][0]
+
+
 def build_search_request() -> bytes:
     """Return the 20-byte request: header (cmd 0x000b, length 12) + u32 1, 0, 0."""
     packet = build_login_header(CMD_SEARCH_REQUEST, 12)
@@ -108,6 +125,8 @@ async def async_search(
 ) -> list[CameraInfo]:
     """Search for cameras.
 
+    * ``host`` may be an IPv4 address or a host name (resolved on every call,
+      the address may change with DHCP).
     * With ``host`` the request is sent unicast every ``interval`` and, after
       ``broadcast_after`` seconds, additionally as broadcast (the camera may
       have changed its address). Only replies from that host are accepted.
@@ -118,6 +137,11 @@ async def async_search(
 
     Raises :class:`CameraNotFoundError` when nothing matched.
     """
+    if host:
+        try:
+            host = await resolve_host(host)
+        except OSError as err:
+            raise CameraNotFoundError(f"cannot resolve host {host!r}: {err}") from err
     loop = asyncio.get_running_loop()
     found: dict[str, CameraInfo] = {}
     first = loop.create_future()

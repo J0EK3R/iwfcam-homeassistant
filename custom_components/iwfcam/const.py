@@ -11,6 +11,7 @@ DOMAIN: Final = "iwfcam"
 CONF_UID: Final = "uid"
 CONF_MAC: Final = "mac"  # from the UDP 17900 device info, links the router device
 CONF_FIRMWARE: Final = "firmware"
+CONF_HW_VERSION: Final = "hw_version"  # hardware version from the device info record
 
 # Option keys.
 CONF_STREAM_SOURCE: Final = "stream_source"  # optional RTSP URL, e.g. go2rtc output
@@ -22,6 +23,10 @@ MAX_IDLE_TIMEOUT: Final = 600
 
 # How often the camera is searched for (availability, current session port).
 SCAN_INTERVAL: Final = timedelta(seconds=30)
+
+# How often the status values (battery, sleep mode, Wi-Fi, versions) are read.
+# Each poll uses a short session (a few seconds) unless one is open anyway.
+STATUS_INTERVAL: Final = timedelta(seconds=60)
 
 # Search timeout of the availability poll (seconds).
 POLL_SEARCH_TIMEOUT: Final = 3.0

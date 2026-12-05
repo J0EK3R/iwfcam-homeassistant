@@ -3,6 +3,9 @@
 Talks to an iWFCam camera on the local network only (UDP "TEG" protocol, no
 cloud). The protocol implementation lives in the ``protocol`` sub package and is
 a port of https://github.com/J0EK3R/iwfcam-bridge.
+
+The integration itself only reads from the camera. The raw command service
+refuses the "request sleep" command (class 0x22 / sub 5).
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from homeassistant.const import CONF_HOST, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
@@ -36,10 +40,12 @@ from .coordinator import (
     IWFCamConfigEntry,
     IWFCamCoordinator,
     IWFCamData,
+    IWFCamStatusCoordinator,
     async_query_device_info,
     async_register_device,
+    sleep_issue_id,
 )
-from .protocol import IWFCamClient, LoginError
+from .protocol import IWFCamClient, LoginError, is_blocked_command, resolve_host
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -83,6 +89,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="invalid_payload"
             ) from err
+        if is_blocked_command(call.data[ATTR_CLASS], call.data[ATTR_SUB]):
+            # Class 0x22 / sub 5 puts the camera to sleep; it then cannot be reached.
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="blocked_command")
         client: IWFCamClient = entry.runtime_data.client
         try:
             records = await client.async_send_raw(
@@ -125,7 +134,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
     # camera joins the router's device (FRITZ!Box Tools) from the start.
     if not entry.data.get(CONF_MAC):
         try:
-            details = await async_query_device_info(entry.data[CONF_HOST], timeout=DEVICE_INFO_TIMEOUT)
+            # The device info service needs an address: resolve a host name first.
+            details = await async_query_device_info(
+                await resolve_host(entry.data[CONF_HOST]), timeout=DEVICE_INFO_TIMEOUT
+            )
         except (TimeoutError, OSError):
             details = None  # offline: the coordinator retries and reloads later
         if details is not None:
@@ -140,7 +152,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
     # unavailable until it answers again (ConfigEntryNotReady would retry
     # with growing delays and hide the entities).
     await coordinator.async_refresh()
-    entry.runtime_data = IWFCamData(client=client, coordinator=coordinator, options=dict(entry.options))
+    # Status values (battery, sleep mode, Wi-Fi, versions); a failed first poll
+    # only makes these entities unavailable, it does not fail the setup.
+    status_coordinator = IWFCamStatusCoordinator(hass, entry, client)
+    await status_coordinator.async_refresh()
+    entry.runtime_data = IWFCamData(
+        client=client,
+        coordinator=coordinator,
+        status_coordinator=status_coordinator,
+        options=dict(entry.options),
+    )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
@@ -151,6 +172,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> b
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         await entry.runtime_data.client.async_close()
+        # The sleep mode repair issue belongs to the loaded entry.
+        ir.async_delete_issue(hass, DOMAIN, sleep_issue_id(entry))
     return unloaded
 
 

@@ -8,8 +8,8 @@ camera can stay blocked from the internet. The protocol is a Python port of
 [iwfcam-bridge](https://github.com/J0EK3R/iwfcam-bridge); no binary, no cloud account and no extra Python packages
 are needed.
 
-**Status: early.** Picture, availability and time sync work. The app's settings (IR light, password, sleep mode, ...)
-are not decoded yet; the integration contains the tools to decode them, see
+**Status: early.** Picture, availability, time sync and the read-only status values (battery, sleep mode, Wi-Fi
+signal, versions) work. The app's settings (IR light, password, ...) are not decoded yet; the integration contains the tools to decode them, see
 [docs/reverse-engineering.md](docs/reverse-engineering.md).
 
 ## Features
@@ -19,14 +19,24 @@ are not decoded yet; the integration contains the tools to decode them, see
 | Camera | MJPEG picture straight from the camera (snapshot and MJPEG stream). The camera session is opened on demand and closed after the idle timeout (default 30 s). |
 | Connectivity (binary sensor) | On while the camera answers the LAN search (polled every 30 s). |
 | Session (sensor) | `idle`, `connected` or `streaming`. Session port and frame counter are available as disabled diagnostic sensors. |
+| Battery (sensor) | Battery level in percent. |
+| Charging (binary sensor) | Charging / external power. The flag is a plausible reading of one status bit, not yet confirmed by unplugging the camera. |
+| Battery voltage (sensor) | In mV; diagnostic, disabled by default. |
+| Sleep mode (binary sensor) | Diagnostic: on when sleep mode is enabled in the camera. A repair issue (warning) asks you to switch it off in the camera app; the integration never changes camera settings itself. |
+| Wi-Fi signal (sensor) | Signal quality of the connected network in percent; diagnostic. |
 | Sync time (button) | Sets the camera clock to the Home Assistant time (also done at the start of every session). |
 | `iwfcam.send_raw_command` (service) | Sends any control command (class, sub command, hex payload) and returns the camera's answers. For decoding the app's commands. |
 | Diagnostics download | Contains the last 200 control records the camera sent (hex and text). |
-| Device | Firmware version and MAC address from the camera's info service (UDP 17900). With the MAC, Home Assistant merges the camera with the device of a router integration (FRITZ!Box Tools, UniFi, ...) automatically. |
-| Config flow | IP address or network search, password (empty = try `8888` and the empty password), re-authentication when the password changes. |
+| Device | Firmware and hardware version, MAC address (firmware and MAC from the camera's info service on UDP 17900, versions also from the status records). With the MAC, Home Assistant merges the camera with the device of a router integration (FRITZ!Box Tools, UniFi, ...) automatically. |
+| Config flow | IP address or host name, or network search, password (empty = try `8888` and the empty password), re-authentication when the password changes. |
 
-Planned, once decoded from captures: IR light / night vision, camera password, sleep mode, flip/mirror, image
-settings, reboot, Wi-Fi signal.
+The status values are read once a minute with a short session (a few seconds, closed again right away; an open
+session is reused and left open). While somebody watches the picture the camera's own status pushes update them about
+every 2 s. A camera with sleep mode on goes dark after its idle time and then stops answering, so all entities become
+unavailable; the sleep mode entity and the repair issue can only show up while the camera is awake.
+
+Planned, once decoded from captures: IR light / night vision, camera password, switching sleep mode (the current
+state is read-only today), flip/mirror, image settings, reboot.
 
 ## Installation
 
@@ -56,7 +66,9 @@ Settings -> Devices & services -> Add integration -> iWFCam, or:
 
 [![Open your Home Assistant instance and start setting up the iWFCam integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=iwfcam)
 
-- **IP address**: the camera's address. Leave it empty to search the network by broadcast.
+- **IP address or host name**: the camera's address, for example `192.168.1.50` or `MiniCAM1.fritz.box`. A host
+  name is looked up on every search, so a changing DHCP address is followed. Leave it empty to search the network by
+  broadcast.
 - **Password**: the camera password (at most 15 characters). Leave it empty to try the factory password `8888` and
   the empty password; the password the camera accepts is stored.
 
@@ -66,6 +78,12 @@ Requirements, the same as for the bridge:
   send the media.
 - The camera's sleep mode is disabled in its app. A sleeping camera does not answer and cannot be woken over the LAN.
 - The camera has 8 session slots. The integration uses one only while somebody watches the picture or a command runs.
+
+### Several cameras
+
+Add the integration once per camera. Every camera gets its own config entry (identified by its UID), its own device
+and its own entities; nothing is shared between them. With a host name as address the entry is titled
+`iWFCam <first label of the name>` (for example `iWFCam MiniCAM1`), with an IP address `iWFCam <UID>`.
 
 ### Options
 
@@ -89,6 +107,8 @@ data:
 
 The response lists every control record the camera sent within `wait` seconds (`type` 1 = camera originated command,
 2 = answer). Unknown commands can change camera settings, so try commands from captures, not random values.
+The command class `0x22` / sub `5` is refused: it puts the camera to sleep, and a sleeping camera cannot be woken over
+the LAN.
 
 ## Development
 

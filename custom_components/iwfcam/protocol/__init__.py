@@ -10,13 +10,20 @@ from .client import ClientStats, IWFCamClient, LoggedControl
 from .control import ControlRecord
 from .login import AuthError, LoginError, LoginTimeoutError, SessionsFullError
 from .password import MAX_PASSWORD_LEN, PasswordTooLongError
-from .search import CameraInfo, CameraNotFoundError, async_search
+from .search import CameraInfo, CameraNotFoundError, async_search, resolve_host
+from .status import (
+    STATUS_READS,
+    CameraStatus,
+    build_status_request,
+    is_blocked_command,
+)
 
 __all__ = [
     "MAX_PASSWORD_LEN",
     "AuthError",
     "CameraInfo",
     "CameraNotFoundError",
+    "CameraStatus",
     "ClientStats",
     "ControlRecord",
     "IWFCamClient",
@@ -25,5 +32,9 @@ __all__ = [
     "LoginTimeoutError",
     "PasswordTooLongError",
     "SessionsFullError",
+    "STATUS_READS",
     "async_search",
+    "build_status_request",
+    "is_blocked_command",
+    "resolve_host",
 ]

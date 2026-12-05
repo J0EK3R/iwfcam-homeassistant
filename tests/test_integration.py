@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import partial
 from unittest.mock import patch
 
@@ -12,15 +14,18 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.iwfcam.const import CONF_MAC, CONF_UID, DOMAIN
+from custom_components.iwfcam.const import CONF_FIRMWARE, CONF_HW_VERSION, CONF_MAC, CONF_UID, DOMAIN
 from custom_components.iwfcam.diagnostics import async_get_config_entry_diagnostics
 from custom_components.iwfcam.protocol import CameraInfo, IWFCamClient
 from custom_components.iwfcam.protocol.info import async_query_device_info
 
-from .fakecam import FAKE_JPEG, FakeCam
+from .fakecam import FAKE_JPEG, FakeCam, FakeCamConfig
 
 INFO = CameraInfo(0x200, 0, 0, 32000, "192.168.1.50", "BH1-TEST", 0, 1)
 
@@ -50,7 +55,7 @@ async def test_flow_errors(hass: HomeAssistant, error: str) -> None:
 
 
 async def test_setup_with_fake_camera(hass: HomeAssistant) -> None:
-    fake = FakeCam()
+    fake = FakeCam(FakeCamConfig(push_period=0.2))
     await fake.start()
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -109,12 +114,15 @@ async def test_setup_with_fake_camera(hass: HomeAssistant) -> None:
             blocking=True,
             return_response=True,
         )
-        assert response["records"][0]["payload_text"] == "OK"
+        # Pushed status records may arrive in the same window: look for our answer.
+        assert "OK" in [r["payload_text"] for r in response["records"]]
         assert fake.raw_commands == [(0x40, 1, b"\x01\x02")]
 
         diag = await async_get_config_entry_diagnostics(hass, entry)
         assert diag["entry"]["data"][CONF_PASSWORD] == "**REDACTED**"
         assert diag["control_log"][-1]["payload_hex"] == "4f 4b"
+        assert diag["status"]["percent"] == 100  # parsed status, numbers only
+        assert "TestNet" not in str(diag)  # no network names anywhere in the diagnostics
 
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
@@ -172,3 +180,265 @@ async def test_mac_learned_later_merges_device(hass: HomeAssistant) -> None:
             await hass.async_block_till_done()
     finally:
         await fake.stop()
+
+
+# ----------------------------------------------------------- status entities
+
+
+def _entry(uid: str = "BH1-FAKE-0001", host: str = "127.0.0.1", **extra) -> MockConfigEntry:
+    """Config entry of one fake camera (no MAC, so no router device is involved)."""
+    return MockConfigEntry(
+        domain=DOMAIN,
+        title=f"iWFCam {uid}",
+        unique_id=uid,
+        data={CONF_HOST: host, CONF_PASSWORD: "secret", CONF_UID: uid, **extra},
+    )
+
+
+class _QuickClient(IWFCamClient):
+    """Client whose searches give up fast, so an offline camera does not slow the test."""
+
+    async def async_search(self, timeout: float = 3.0):
+        return await super().async_search(min(timeout, 0.6))
+
+
+@contextmanager
+def _patched(fakes: dict[str, FakeCam | None]) -> Iterator[None]:
+    """Point the clients of the given UIDs to their fake camera.
+
+    ``None`` stands for a camera that does not answer. The UDP 17900 service is
+    switched off (it always times out), the MAC is not needed here.
+    """
+
+    def make_client(host, password=None, *, uid=None, **kwargs):
+        fake = fakes[uid]
+        port = fake.search_port if fake else 9  # port 9: nobody listens
+        return _QuickClient(host, password, uid=uid, search_port=port, broadcast="127.0.0.1", **kwargs)
+
+    async def no_info(host: str, **kwargs):
+        raise TimeoutError
+
+    with (
+        patch("custom_components.iwfcam.IWFCamClient", make_client),
+        patch("custom_components.iwfcam.coordinator.async_query_device_info", no_info),
+        patch("custom_components.iwfcam.async_query_device_info", no_info),
+    ):
+        yield
+
+
+async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Set up an entry and wait for the first polls."""
+    if hass.config_entries.async_get_entry(entry.entry_id) is None:
+        entry.add_to_hass(hass)  # tests may have added it already (to pre-fill the registry)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_status_entities(hass: HomeAssistant) -> None:
+    fake = FakeCam(FakeCamConfig(push_period=0.1))
+    await fake.start()
+    entry = _entry()
+    # Enable the voltage sensor up front (it is disabled by default, see below).
+    entry.add_to_hass(hass)
+    er.async_get(hass).async_get_or_create(
+        "sensor", DOMAIN, "BH1-FAKE-0001_battery_voltage", config_entry=entry,
+        suggested_object_id="iwfcam_bh1_fake_0001_battery_voltage", disabled_by=None,
+    )
+    try:
+        with _patched({"BH1-FAKE-0001": fake}):
+            await _setup(hass, entry)
+            assert hass.states.get("sensor.iwfcam_bh1_fake_0001_battery").state == "100"
+            assert hass.states.get("binary_sensor.iwfcam_bh1_fake_0001_charging").state == "on"
+            assert hass.states.get("sensor.iwfcam_bh1_fake_0001_battery_voltage").state == "4712"
+            assert hass.states.get("sensor.iwfcam_bh1_fake_0001_wi_fi_signal").state == "95"
+            assert hass.states.get("binary_sensor.iwfcam_bh1_fake_0001_sleep_mode").state == "off"
+            # The poll closed its session again.
+            assert hass.states.get("sensor.iwfcam_bh1_fake_0001_session").state == "idle"
+            assert fake.logouts >= 2 and fake.raw_commands == []
+            assert (0x22, 5) not in fake.status_requests
+
+            device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, "BH1-FAKE-0001")})
+            assert device.hw_version == "1.2.0.0"
+            assert device.sw_version == "1.5.12.0"  # from the device info record (no 17900 answer here)
+            assert entry.data[CONF_HW_VERSION] == "1.2.0.0"
+            assert ir.async_get(hass).async_get_issue(DOMAIN, f"sleep_mode_enabled_{entry.entry_id}") is None
+
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            await hass.async_block_till_done()
+    finally:
+        await fake.stop()
+
+
+async def test_voltage_sensor_disabled_by_default(hass: HomeAssistant) -> None:
+    fake = FakeCam(FakeCamConfig(push_period=0.1))
+    await fake.start()
+    entry = _entry()
+    try:
+        with _patched({"BH1-FAKE-0001": fake}):
+            await _setup(hass, entry)
+            reg = er.async_get(hass).async_get("sensor.iwfcam_bh1_fake_0001_battery_voltage")
+            assert reg is not None and reg.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+            assert reg.entity_category is not None  # diagnostic
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()
+
+
+async def test_sleep_mode_repair_issue(hass: HomeAssistant) -> None:
+    fake = FakeCam(FakeCamConfig(push_period=0.1, sleep_enabled=True))
+    await fake.start()
+    entry = _entry()
+    issue_id = f"sleep_mode_enabled_{entry.entry_id}"
+    try:
+        with _patched({"BH1-FAKE-0001": fake}):
+            await _setup(hass, entry)
+            assert hass.states.get("binary_sensor.iwfcam_bh1_fake_0001_sleep_mode").state == "on"
+            issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+            assert issue is not None
+            assert issue.translation_key == "sleep_mode_enabled" and not issue.is_fixable
+            assert issue.severity is ir.IssueSeverity.WARNING
+
+            fake.cfg.sleep_enabled = False  # switched off in the camera app
+            await entry.runtime_data.status_coordinator.async_refresh()
+            await hass.async_block_till_done()
+            assert hass.states.get("binary_sensor.iwfcam_bh1_fake_0001_sleep_mode").state == "off"
+            assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+
+            fake.cfg.sleep_enabled = True
+            await entry.runtime_data.status_coordinator.async_refresh()
+            await hass.async_block_till_done()
+            assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
+
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            await hass.async_block_till_done()
+            assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None  # unload removes it
+            # Nothing but reads was ever sent.
+            assert fake.raw_commands == [] and (0x22, 5) not in fake.status_requests
+    finally:
+        await fake.stop()
+
+
+async def test_sessions_full_keeps_old_values(hass: HomeAssistant) -> None:
+    fake = FakeCam(FakeCamConfig(push_period=0.1))
+    await fake.start()
+    entry = _entry()
+    try:
+        with _patched({"BH1-FAKE-0001": fake}):
+            await _setup(hass, entry)
+            fake.cfg.sessions_full = True
+            await entry.runtime_data.status_coordinator.async_refresh()
+            await hass.async_block_till_done()
+            assert entry.runtime_data.status_coordinator.last_update_success
+            assert hass.states.get("sensor.iwfcam_bh1_fake_0001_battery").state == "100"
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()
+
+
+async def test_wrong_password_starts_reauth(hass: HomeAssistant) -> None:
+    fake = FakeCam(FakeCamConfig(push_period=0.1, password="other"))
+    await fake.start()
+    entry = _entry()
+    try:
+        with _patched({"BH1-FAKE-0001": fake}):
+            await _setup(hass, entry)
+            flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+            assert [f["context"]["source"] for f in flows] == [config_entries.SOURCE_REAUTH]
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()
+
+
+async def test_offline_camera_status_unavailable(hass: HomeAssistant) -> None:
+    # Versions learned earlier stay in the entry and in the device registry.
+    entry = _entry(**{CONF_HW_VERSION: "1.2.0.0", CONF_FIRMWARE: "1.5.12 A BH&C"})
+    with _patched({"BH1-FAKE-0001": None}):
+        await _setup(hass, entry)
+        assert entry.state is ConfigEntryState.LOADED
+        assert hass.states.get("sensor.iwfcam_bh1_fake_0001_battery").state == "unavailable"
+        assert hass.states.get("binary_sensor.iwfcam_bh1_fake_0001_sleep_mode").state == "unavailable"
+        assert hass.states.get("binary_sensor.iwfcam_bh1_fake_0001_connectivity").state == "off"
+        device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, "BH1-FAKE-0001")})
+        assert device.hw_version == "1.2.0.0" and device.sw_version == "1.5.12 A BH&C"
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_two_cameras_side_by_side(hass: HomeAssistant) -> None:
+    fake1 = FakeCam(FakeCamConfig(uid="BH1-FAKE-0001", push_period=0.1, percent=100))
+    fake2 = FakeCam(FakeCamConfig(uid="BH1-FAKE-0002", push_period=0.1, percent=55, charging=False))
+    await fake1.start()
+    await fake2.start()
+    entry1, entry2 = _entry("BH1-FAKE-0001"), _entry("BH1-FAKE-0002")
+    try:
+        with _patched({"BH1-FAKE-0001": fake1, "BH1-FAKE-0002": fake2}):
+            await _setup(hass, entry1)
+            await _setup(hass, entry2)
+            dev_reg = dr.async_get(hass)
+            dev1 = dev_reg.async_get_device(identifiers={(DOMAIN, "BH1-FAKE-0001")})
+            dev2 = dev_reg.async_get_device(identifiers={(DOMAIN, "BH1-FAKE-0002")})
+            assert dev1 is not None and dev2 is not None and dev1.id != dev2.id
+            assert hass.states.get("sensor.iwfcam_bh1_fake_0001_battery").state == "100"
+            assert hass.states.get("sensor.iwfcam_bh1_fake_0002_battery").state == "55"
+            assert hass.states.get("binary_sensor.iwfcam_bh1_fake_0001_charging").state == "on"
+            assert hass.states.get("binary_sensor.iwfcam_bh1_fake_0002_charging").state == "off"
+
+            # A poll of camera 1 does not touch camera 2.
+            logins2, requests2 = fake2.logins, list(fake2.status_requests)
+            await entry1.runtime_data.status_coordinator.async_refresh()
+            assert fake2.logins == logins2 and fake2.status_requests == requests2
+
+            assert await hass.config_entries.async_unload(entry1.entry_id)
+            assert await hass.config_entries.async_unload(entry2.entry_id)
+    finally:
+        await fake1.stop()
+        await fake2.stop()
+
+
+async def test_host_name_as_host(hass: HomeAssistant) -> None:
+    fake = FakeCam(FakeCamConfig(push_period=0.1))
+    await fake.start()
+    entry = _entry(host="localhost")
+    try:
+        with _patched({"BH1-FAKE-0001": fake}):
+            await _setup(hass, entry)
+            assert hass.states.get("binary_sensor.iwfcam_bh1_fake_0001_connectivity").state == "on"
+            assert hass.states.get("sensor.iwfcam_bh1_fake_0001_battery").state == "100"
+            image = await async_get_image(hass, "camera.iwfcam_bh1_fake_0001")  # session via the name
+            assert image.content == FAKE_JPEG
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()
+
+
+async def test_raw_service_refuses_sleep_request(hass: HomeAssistant) -> None:
+    fake = FakeCam(FakeCamConfig(push_period=0.1))
+    await fake.start()
+    entry = _entry()
+    try:
+        with _patched({"BH1-FAKE-0001": fake}):
+            await _setup(hass, entry)
+            logins = fake.logins
+            with pytest.raises(ServiceValidationError):
+                await hass.services.async_call(
+                    DOMAIN,
+                    "send_raw_command",
+                    {"config_entry_id": entry.entry_id, "command_class": 0x22, "sub_command": 5},
+                    blocking=True,
+                )
+            assert fake.logins == logins and fake.raw_commands == []  # the camera saw nothing
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()
+
+
+async def test_flow_with_host_name_titles_entry(hass: HomeAssistant) -> None:
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    with patch(
+        "custom_components.iwfcam.config_flow._async_validate", return_value=(INFO, "8888")
+    ), patch("custom_components.iwfcam.async_setup_entry", return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_HOST: "MiniCAM1.fritz.box"}
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["title"] == "iWFCam MiniCAM1"  # first label, tells several cameras apart
+    assert result["data"][CONF_HOST] == "MiniCAM1.fritz.box"
