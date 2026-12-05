@@ -33,6 +33,11 @@ CLASS_HEARTBEAT = 0x02
 SUB_HEARTBEAT = 0
 CLASS_TIME_SYNC = 0x15
 SUB_TIME_SYNC = 2
+# Logout: the official app sends class 3 / sub 1 (no payload) twice before every
+# new login and when it leaves the camera; the session port stays the same, so
+# it is not a reboot. Seen in an app capture (PCAPdroid), answer not captured.
+CLASS_LOGOUT = 0x03
+SUB_LOGOUT = 1
 
 # Offset of the payload inside a control record.
 CONTROL_PAYLOAD_OFFSET = 0x1C
@@ -57,6 +62,11 @@ def build_heartbeat(session: int, counter: int) -> bytes:
     """Heartbeat: class 2, sub 0, payload ``u32 0, u16 counter, u16 0``."""
     payload = struct.pack("<IHH", 0, counter & 0xFFFF, 0)
     return build_control(session, CLASS_HEARTBEAT, SUB_HEARTBEAT, payload)
+
+
+def build_logout(session: int) -> bytes:
+    """Logout: class 3, sub 1, no payload. Frees the session slot at once."""
+    return build_control(session, CLASS_LOGOUT, SUB_LOGOUT)
 
 
 def build_time_sync(session: int, now: float | None = None) -> bytes:

@@ -57,6 +57,7 @@ async def test_get_frame_and_close(cam: FakeCam) -> None:
     await asyncio.sleep(0.1)
     assert not client.connected
     assert cam.live_masks[-1] == 0  # stream switched off on close
+    assert cam.logouts == 2  # logout sent twice, like the app does
     assert client.stats.video_frames > 0
 
 

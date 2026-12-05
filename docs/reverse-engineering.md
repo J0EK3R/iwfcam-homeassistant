@@ -71,3 +71,28 @@ sensor).
 | Stream parameters (camera -> client) | 0 / 0x0b | 640x480, 20 fps, `MJPG`, audio 8000 Hz | bridge |
 | Heartbeat | 2 / 0 | `u32 0`, `u16 counter`, `u16 0` | bridge |
 | Time sync | 0x15 / 2 | eight u32: year, month, day, hour, minute, second, unix time, 0 | bridge |
+| Logout | 3 / 1 | none; sent twice before every new login and when the app leaves the camera (same session port afterwards, so no reboot) | app capture |
+| Set Wi-Fi (station mode) | 0xe / 3 | 130 bytes: SSID char[64], Wi-Fi password char[64], 2 more bytes; plain text | app capture |
+
+## Findings from the first app captures (PCAPdroid, December 2026)
+
+Two captures of the app during setup (camera in access point mode, camera address 192.168.10.1, phone
+192.168.10.100):
+
+- **Answers of the camera are missing.** The login tells the camera the phone's real Wi-Fi address; the camera sends
+  all session records there, past PCAPdroid's VPN interface. Only the search and login answers were captured. The
+  commands below are therefore known without their answers. Next step: send them from Home Assistant with
+  `iwfcam.send_raw_command`, which shows the answer.
+- **Commands without payload the app sends while a settings page is open** (probably "get" requests, the even/odd
+  sub numbers look like get/set pairs: `0x15/0` get time - `0x15/2` set time, `0xe/2` - `0xe/3` set Wi-Fi):
+  `0xd/1`, `0xe/2`, `0xf/0`, `0xf/2`, `0x13/1`, `0x15/0`, `0x1a/0`, `0x22/0`, `0x22/4`. The settings page polls them
+  every 2 s together with `0/1` (live, mask 0).
+- In the live view the app sends `0x15/2` (time) twice per second and every 3 s a type 3 record with subtype 3
+  (60 bytes, app -> camera), purpose unknown.
+- **Second discovery protocol on UDP 17900.** Besides the TEG search (10104) the app broadcasts 8-byte requests
+  `00 00 <seq> <02|03> 08 00 00 00`. The camera answers with 240 bytes `05 00 <seq> 00 f0 00 00 00` followed by:
+  IPv4 address (0x14), netmask (0x18), gateway (0x20), MAC (0x24), firmware string (0x2c, e.g. `1.5.12 A BH&C`),
+  four vendor server names/addresses (0x3c, 0x5c, 0x7c, 0x9c; `*.ismartol.com`), UID (0xbc) and at 0xe2 a short
+  string that equals the factory password. Without any login. Useful for firmware/MAC sensors; a security weakness.
+- **The app sends the Wi-Fi password in plain text** (`0xe/3`) and the app itself registers with vendor servers
+  (`0TEG`/`1TEG` to UDP 10101/10102 on several Alibaba cloud addresses). Do not publish raw captures.

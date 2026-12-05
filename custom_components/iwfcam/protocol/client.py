@@ -40,6 +40,7 @@ from .control import (
     build_control,
     build_heartbeat,
     build_live,
+    build_logout,
     build_time_sync,
     parse_control,
 )
@@ -281,13 +282,19 @@ class _Session:
             self.close()
 
     def close(self) -> None:
-        """Switch the stream off (best effort, twice) and close the socket."""
+        """Stream off and logout (best effort, each twice), then close the socket.
+
+        The logout (class 3 / sub 1) is what the official app sends; it frees
+        the camera's session slot immediately instead of after its timeout.
+        """
         if self.closed and self.transport is None:
             return
         self.closed = True
         if self.id and self.transport is not None:
             for _ in range(2):
                 self.send(build_live(self.id, 0))
+            for _ in range(2):
+                self.send(build_logout(self.id))
         if self.transport is not None:
             self.transport.close()
             self.transport = None

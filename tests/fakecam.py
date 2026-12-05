@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from custom_components.iwfcam.protocol.control import (
     CLASS_HEARTBEAT,
     CLASS_LIVE,
+    CLASS_LOGOUT,
     CLASS_TIME_SYNC,
     SUB_LIVE,
     build_control,
@@ -84,6 +85,7 @@ class FakeCam:
         self.live_masks: list[int] = []
         self.ack_items = 0
         self.raw_commands: list[tuple[int, int, bytes]] = []
+        self.logouts = 0
 
     async def start(self) -> None:
         loop = asyncio.get_running_loop()
@@ -153,6 +155,9 @@ class FakeCam:
     def _on_control(self, proto, rec, addr) -> None:
         if rec.cls == CLASS_HEARTBEAT:
             self.heartbeats += 1
+            return
+        if rec.cls == CLASS_LOGOUT:
+            self.logouts += 1
             return
         if rec.cls == CLASS_TIME_SYNC:
             self.time_syncs += 1
