@@ -1,5 +1,8 @@
 # iWFCam for Home Assistant
 
+[![Open your Home Assistant instance and open this repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=J0EK3R&repository=iwfcam-homeassistant&category=integration)
+[![Open your Home Assistant instance and start setting up the iWFCam integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=iwfcam)
+
 Custom integration for iWFCam cameras (UDP "TEG" protocol). It talks to the camera on the local network only, so the
 camera can stay blocked from the internet. The protocol is a Python port of
 [iwfcam-bridge](https://github.com/J0EK3R/iwfcam-bridge); no binary, no cloud account and no extra Python packages
@@ -31,6 +34,12 @@ The integration icon is shipped in `custom_components/iwfcam/brand/` (source: `d
 
 ### HACS (custom repository)
 
+Click the button to open the repository in HACS (adds it as a custom repository if needed):
+
+[![Open your Home Assistant instance and open this repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=J0EK3R&repository=iwfcam-homeassistant&category=integration)
+
+Or by hand:
+
 1. HACS -> three-dot menu -> Custom repositories -> `https://github.com/J0EK3R/iwfcam-homeassistant`, type
    Integration.
 2. Install "iWFCam" and restart Home Assistant.
@@ -42,7 +51,9 @@ restart.
 
 ## Setup
 
-Settings -> Devices & services -> Add integration -> iWFCam.
+Settings -> Devices & services -> Add integration -> iWFCam, or:
+
+[![Open your Home Assistant instance and start setting up the iWFCam integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=iwfcam)
 
 - **IP address**: the camera's address. Leave it empty to search the network by broadcast.
 - **Password**: the camera password (at most 15 characters). Leave it empty to try the factory password `8888` and
