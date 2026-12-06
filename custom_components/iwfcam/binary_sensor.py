@@ -30,7 +30,7 @@ class IWFCamStatusBinaryDescription(BinarySensorEntityDescription):
 
 STATUS_BINARY_SENSORS: tuple[IWFCamStatusBinaryDescription, ...] = (
     IWFCamStatusBinaryDescription(
-        # Bit 8 of the battery push: likely charging / external power (not yet confirmed).
+        # Bit 8 of the battery push: charging / external power (confirmed by unplugging USB power; may lag ~30 s).
         key="charging",
         translation_key="charging",
         device_class=BinarySensorDeviceClass.BATTERY_CHARGING,

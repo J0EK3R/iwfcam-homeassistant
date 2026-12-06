@@ -103,8 +103,8 @@ General behaviour:
 | 0x00 | 4 | u32 | version (0) | likely |
 | 0x04 | 4 | u32 | device type (0) | guess |
 | 0x08 | 4 | u32 | report type, 16 = battery / power | likely |
-| 0x0c | 4 | u32 | bits 0-7 battery percent; bit 8 charging / external power | likely / guess |
-| 0x10 | 4 | u32 | battery voltage in mV | likely |
+| 0x0c | 4 | u32 | bits 0-7 battery percent (coarse: 100 % still shown at about 4.14 V); bit 8 charging / external power, cleared when USB power is unplugged (can lag about 30 s) | likely / certain |
+| 0x10 | 4 | u32 | battery voltage in mV (drops from about 4.7-4.9 V to about 4.1-4.2 V when USB power is unplugged) | certain |
 
 ### 0x22 / 0 - power and sleep configuration (88 bytes)
 

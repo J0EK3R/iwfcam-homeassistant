@@ -20,7 +20,7 @@ signal, versions) work. The app's settings (IR light, password, ...) are not dec
 | Connectivity (binary sensor) | On while the camera answers the LAN search (polled every 30 s). |
 | Session (sensor) | `idle`, `connected` or `streaming`. Session port and frame counter are available as disabled diagnostic sensors. |
 | Battery (sensor) | Battery level in percent. |
-| Charging (binary sensor) | Charging / external power. The flag is a plausible reading of one status bit, not yet confirmed by unplugging the camera. |
+| Charging (binary sensor) | Charging / external power. Confirmed by unplugging USB power on two cameras. The flag can lag by about 30 s, and the battery percentage is coarse: it still showed 100 % at about 4.14 V. |
 | Battery voltage (sensor) | In mV; diagnostic, disabled by default. |
 | Sleep mode (binary sensor) | Diagnostic: on when sleep mode is enabled in the camera. A repair issue (warning) asks you to switch it off in the camera app; the integration never changes camera settings itself. |
 | Wi-Fi signal (sensor) | Signal quality of the connected network in percent; diagnostic. |
