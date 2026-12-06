@@ -90,6 +90,7 @@ class _Connection:
     channels: dict[int, int] = field(default_factory=dict)  # track -> interleaved RTP channel
     playing: bool = False
     pump: asyncio.Task | None = None
+    sub: MediaSubscription | None = None  # current camera subscription; closed by _release in any case
 
 
 class RtspServer:
@@ -160,7 +161,7 @@ class RtspServer:
                     break
                 if not await self._dispatch(conn, request):
                     break
-        except (TimeoutError, ConnectionError, asyncio.IncompleteReadError, _RequestError):
+        except (TimeoutError, ConnectionError, asyncio.IncompleteReadError, _RequestError, ValueError):
             pass  # idle, gone or garbage: just close
         finally:
             self._total -= 1
@@ -184,7 +185,9 @@ class RtspServer:
             name, _, value = line.partition(":")
             if name:
                 headers[name.strip().lower()] = value.strip()
-        length = int(headers.get("content-length", "0") or 0) if headers.get("content-length", "0").isdigit() else 0
+        raw_length = headers.get("content-length", "0")
+        # isascii: str.isdigit() accepts characters such as superscripts that int() rejects
+        length = int(raw_length) if raw_length.isascii() and raw_length.isdigit() else 0
         if length:
             if length > MAX_REQUEST_BYTES:
                 raise _RequestError(400)
@@ -281,6 +284,7 @@ class RtspServer:
                 _LOGGER.debug("PLAY failed: %s", type(err).__name__)
                 await self._reply(conn, cseq, 503)
                 return True
+            conn.sub = sub  # owned by the connection from here on, so a drop before the pump ran cannot leak it
             conn.pump = asyncio.create_task(self._pump(conn, source, sub))
         conn.playing = True
         await self._reply(conn, cseq, 200, {"Session": conn.session_id, "Range": "npt=0.000-"})
@@ -323,6 +327,9 @@ class RtspServer:
             conn.pump.cancel()
             await asyncio.gather(conn.pump, return_exceptions=True)
             conn.pump = None
+        if conn.sub is not None:
+            conn.sub.close()  # idempotent; frees the camera session for its idle timeout
+            conn.sub = None
         if conn.token is not None:
             self._clients[conn.token] = self._clients.get(conn.token, 1) - 1
             conn.token = None
@@ -361,6 +368,7 @@ class RtspServer:
             except Exception as err:  # noqa: BLE001 - keep trying: the camera may come back
                 _LOGGER.debug("camera still unreachable: %s", type(err).__name__)
                 continue
+            conn.sub = sub
             sender.new_session()
             return sub
 

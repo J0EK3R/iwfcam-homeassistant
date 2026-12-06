@@ -27,10 +27,15 @@ class FakeSource:
         self.subscribed = 0  # how many subscriptions were ever handed out
         self.error: Exception | None = None  # raised by the next subscribe call
 
+    def _release(self, sub: MediaSubscription) -> None:
+        """Like the real client: releasing twice is harmless."""
+        if sub in self.subs:
+            self.subs.remove(sub)
+
     async def async_subscribe_media(self, audio: bool = True) -> MediaSubscription:
         if self.error is not None:
             raise self.error
-        sub = MediaSubscription(audio, self.subs.remove)
+        sub = MediaSubscription(audio, self._release)
         self.subs.append(sub)
         self.subscribed += 1
         return sub
@@ -394,3 +399,29 @@ async def test_ffmpeg_can_play_the_stream(server: RtspServer, source: FakeSource
         feeder.cancel()
     text = stderr.decode()
     assert "Video: mjpeg" in text and "Audio: pcm_mulaw" in text
+
+
+async def test_reset_right_after_play_does_not_leak_the_subscription(server: RtspServer, source: FakeSource) -> None:
+    """The client vanishes before the PLAY reply is written or the pump ran."""
+    for _ in range(5):
+        c = await RtspClient.connect(server.port)
+        await c.request("SETUP", c.url(TOKEN_A, "/trackID=0"), Transport="RTP/AVP/TCP;interleaved=0-1")
+        c.writer.write(f"PLAY {c.url(TOKEN_A)} RTSP/1.0\r\nCSeq: 9\r\n\r\n".encode())
+        sock = c.writer.get_extra_info("socket")
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close sends RST
+        c.writer.close()
+    await _eventually(lambda: source.subscribed == 0 or not source.subs)
+    await asyncio.sleep(0.2)
+    assert not source.subs
+
+
+async def test_non_ascii_content_length_closes_quietly(
+    server: RtspServer, source: FakeSource, caplog: pytest.LogCaptureFixture
+) -> None:
+    c = await RtspClient.connect(server.port)
+    c.writer.write(b"OPTIONS rtsp://127.0.0.1/x RTSP/1.0\r\nCSeq: 1\r\nContent-Length: \xb2\r\n\r\n")
+    status_line = await asyncio.wait_for(c.reader.readline(), 3)  # treated as no body: answered normally
+    assert b"200" in status_line
+    await c.close()
+    await asyncio.sleep(0.1)
+    assert "Unhandled exception" not in caplog.text

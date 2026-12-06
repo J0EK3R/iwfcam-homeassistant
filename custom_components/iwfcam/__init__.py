@@ -172,7 +172,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
         options=dict(entry.options),
         stream_server=await _async_start_stream_source(hass, entry, client),
     )
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BaseException:
+        # Setup failed: give the shared RTSP server back, or it would run forever.
+        server = entry.runtime_data.stream_server
+        if server is not None:
+            server.unregister(entry.data[CONF_STREAM_TOKEN])
+            await async_release_server(hass)
+        raise
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
 
