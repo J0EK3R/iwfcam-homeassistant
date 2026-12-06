@@ -401,18 +401,25 @@ async def test_ffmpeg_can_play_the_stream(server: RtspServer, source: FakeSource
     assert "Video: mjpeg" in text and "Audio: pcm_mulaw" in text
 
 
-async def test_reset_right_after_play_does_not_leak_the_subscription(server: RtspServer, source: FakeSource) -> None:
-    """The client vanishes before the PLAY reply is written or the pump ran."""
-    for _ in range(5):
-        c = await RtspClient.connect(server.port)
-        await c.request("SETUP", c.url(TOKEN_A, "/trackID=0"), Transport="RTP/AVP/TCP;interleaved=0-1")
-        c.writer.write(f"PLAY {c.url(TOKEN_A)} RTSP/1.0\r\nCSeq: 9\r\n\r\n".encode())
-        sock = c.writer.get_extra_info("socket")
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close sends RST
-        c.writer.close()
-    await _eventually(lambda: source.subscribed == 0 or not source.subs)
+async def test_reset_right_after_play_does_not_leak_the_subscription(
+    server: RtspServer, source: FakeSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The connection breaks while the PLAY reply is written, after the subscription exists."""
+    original = server._reply
+
+    async def failing_reply(conn, cseq, status, *args, **kwargs):
+        if conn.pump is not None:  # only the PLAY reply comes after the pump was created
+            raise ConnectionResetError
+        return await original(conn, cseq, status, *args, **kwargs)
+
+    monkeypatch.setattr(server, "_reply", failing_reply)
+    c = await RtspClient.connect(server.port)
+    await c.request("SETUP", c.url(TOKEN_A, "/trackID=0"), Transport="RTP/AVP/TCP;interleaved=0-1")
+    c.writer.write(f"PLAY {c.url(TOKEN_A)} RTSP/1.0\r\nCSeq: 9\r\n\r\n".encode())
+    await _eventually(lambda: source.subscribed == 1)
     await asyncio.sleep(0.2)
-    assert not source.subs
+    assert not source.subs  # released by the connection, although the pump never ran
+    await c.close()
 
 
 async def test_non_ascii_content_length_closes_quietly(
