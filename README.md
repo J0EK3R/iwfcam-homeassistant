@@ -26,7 +26,7 @@ password, sleep mode, ...) are not decoded yet; the integration contains the too
 | Battery voltage (sensor) | In mV; diagnostic, disabled by default. |
 | Sleep mode (binary sensor) | Diagnostic: on when sleep mode is enabled in the camera. A repair issue (warning) asks you to switch it off in the camera app; the integration does not change the sleep mode itself. |
 | Wi-Fi signal (sensor) | Signal quality of the connected network in percent; diagnostic. |
-| Night vision (switch) | Switches the IR LEDs and the IR cut filter (picture turns grey, the LEDs glow dark red). Shows the state the camera reports. "Off" is whatever the camera does when told to switch night vision off; whether that is forced day mode or automatic mode is not known. |
+| Night vision (switch) | Switches the IR LEDs and the IR cut filter (picture turns grey, the LEDs glow dark red). Shows the state the camera reports. Night vision is switched manually only: "off" means day mode, the camera does not switch to night vision by itself. |
 | Status LED (switch) | The red status LEDs of the camera; configuration entity. Shows the state the camera reports. |
 | Flip vertical / Mirror horizontal (buttons) | Turn the picture upside down / left to right. The camera only offers a **toggle** and does not report the state, so these are buttons: each press sends exactly one command (never repeated), a second press restores the picture. |
 | Brightness / Contrast (numbers) | Sliders 0..100 (configuration entities). The camera only acknowledges a change; the value is read back with the status poll or at stream start, so the slider shows the value you set until the next poll corrects it (for example after a change in the camera app). |

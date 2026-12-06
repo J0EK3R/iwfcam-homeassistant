@@ -200,8 +200,8 @@ request's class (sub 0).
 
 - Status LED: `VV` = 1 switches the LEDs off, `VV` = 0 on (seen on the other camera's picture). The other bytes are
   constant.
-- Night vision: the IR LEDs glow, the picture turns grey and the frame rate drops for a moment. Whether "off" means
-  forced day mode or automatic mode is not known.
+- Night vision: the IR LEDs glow, the picture turns grey and the frame rate drops for a moment. Night vision is
+  switched manually only: "off" means day mode, the camera does not switch to night vision by itself.
 - Flip and mirror: the same command twice restores the picture. A camera may be mounted upside down; the state is not
   readable, so the integration offers buttons.
 - The value of brightness and contrast is the sub command itself.
