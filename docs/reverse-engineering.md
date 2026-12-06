@@ -77,6 +77,7 @@ sensor).
 | Read Wi-Fi status and scan list | 0xe / 2 | none; answer 12 + n x 36 bytes | probe output |
 | Read device / network information | 0x1a / 0 | none; answer 132 bytes | probe output |
 | Settings (write) | 0x13, 0x8, 0x6, 0x7 | see "Settings commands" | LAN test |
+| Change password | 0x12 / 1 | 68 bytes plain text, see "Change password" | LAN test |
 | Request sleep (do not send) | 0x22 / 5 | camera stops answering on the LAN | - |
 | Set Wi-Fi (station mode) | 0xe / 3 | 130 bytes: SSID char[64], Wi-Fi password char[64], 2 more bytes; plain text | app capture |
 
@@ -95,7 +96,7 @@ General behaviour:
   `0xd/9`. The payloads equal the answers to explicit requests.
 - `0xd/9` repeats about every 2 s as long as the session is open.
 - **Never send `0x22` / sub `5`: it puts the camera to sleep, it then no longer answers on the LAN.** The integration
-  reads only `0x22/0`, `0xe/2`, `0x1a/0` and `0x13/1`, writes only the commands of "Settings commands" and refuses
+  reads only `0x22/0`, `0xe/2`, `0x1a/0` and `0x13/1`, writes only the commands of "Settings commands" (and the password change) and refuses
   `0x22/5` everywhere, also in the raw command service.
 
 ### 0xd / 9 - battery push (20 bytes)
@@ -204,6 +205,24 @@ request's class (sub 0).
 - Flip and mirror: the same command twice restores the picture. A camera may be mounted upside down; the state is not
   readable, so the integration offers buttons.
 - The value of brightness and contrast is the sub command itself.
+
+### Change password (0x12 / 1)
+
+Payload (68 bytes, plain text, not hashed):
+
+| Offset | Size | Content |
+| --- | --- | --- |
+| 0x00 | 32 | old password, NUL padded |
+| 0x20 | 32 | new password, NUL padded (at most 15 characters) |
+| 0x40 | 4 | u32 0 |
+
+- The record is sent twice, 100 ms apart; each copy is acknowledged with an empty type 2 record `0x12/0`.
+- The running session stays open and keeps streaming. New logins need the new password, the old one is rejected at
+  once (login result 3). The duplicate after a successful change is acknowledged and has no effect.
+- Allow-list: exactly `0x12/1` with a structurally valid 68 byte payload (old field 0..15 printable ASCII characters,
+  new field 1..15, NUL padding only, zero tail). Every other `0x12` variant is refused. The command is a credential
+  command: it is never logged, and the control log keeps only its length.
+- Tested over the LAN on one camera: change to a test password and back, both directions confirmed by logins.
 
 ### 0x13 / 1 - settings record (40 bytes)
 

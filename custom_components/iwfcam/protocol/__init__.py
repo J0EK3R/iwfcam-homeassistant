@@ -9,9 +9,9 @@ server is ever contacted.
 from .client import ClientStats, IWFCamClient, LoggedControl, SettingNotAcknowledged
 from .control import ControlRecord
 from .login import AuthError, LoginError, LoginTimeoutError, SessionsFullError
-from .password import MAX_PASSWORD_LEN, PasswordTooLongError
+from .password import MAX_PASSWORD_LEN, PasswordTooLongError, validate_new_password
 from .search import CameraInfo, CameraNotFoundError, async_search, resolve_host
-from .settings import SettingCommand, build_setting_command
+from .settings import SettingCommand, build_setting_command, is_credential_command
 from .status import (
     STATUS_READS,
     CameraStatus,
@@ -40,5 +40,7 @@ __all__ = [
     "build_setting_command",
     "build_status_request",
     "is_blocked_command",
+    "is_credential_command",
     "resolve_host",
+    "validate_new_password",
 ]

@@ -39,6 +39,8 @@ camera --UDP--> integration (one session per camera)
 
 ## Options
 
+In the options menu choose "Stream and session" for these settings.
+
 * **Built-in stream for Home Assistant** (default on): offer the source to go2rtc.
 * **Stream source**: if set, it always overrides the built-in source (for example the H.264 stream of the bridge,
   an external go2rtc or Frigate).

@@ -85,9 +85,16 @@ def _form(**kw) -> dict:
     return {**base, **kw}
 
 
+async def _open_settings(hass: HomeAssistant, entry_id: str):
+    """Start the options flow and pick "settings" in its menu."""
+    menu = await hass.config_entries.options.async_init(entry_id)
+    assert menu["type"] is FlowResultType.MENU
+    return await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": "settings"})
+
+
 async def _configure(hass: HomeAssistant, entry, user_input: dict):
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert result["type"] is FlowResultType.FORM and result["step_id"] == "init"
+    result = await _open_settings(hass, entry.entry_id)
+    assert result["type"] is FlowResultType.FORM and result["step_id"] == "settings"
     return result, await hass.config_entries.options.async_configure(result["flow_id"], user_input)
 
 
@@ -120,14 +127,14 @@ async def test_flow_disabled_saves_without_secrets(hass: HomeAssistant) -> None:
 async def test_flow_form_shows_the_line_only_while_enabled(hass: HomeAssistant) -> None:
     off = _entry()
     off.add_to_hass(hass)
-    result = await hass.config_entries.options.async_init(off.entry_id)
+    result = await _open_settings(hass, off.entry_id)
     assert result["description_placeholders"]["line"] == "-"
     on = _entry("BH1-FAKE-0002")
     on.add_to_hass(hass)
     hass.config_entries.async_update_entry(
         on, options=_external(8571, **{CONF_EXTERNAL_PASSWORD: "pw", CONF_EXTERNAL_TOKEN: "t" * 32})
     )
-    result = await hass.config_entries.options.async_init(on.entry_id)
+    result = await _open_settings(hass, on.entry_id)
     assert result["description_placeholders"]["line"] == f"rtsp://iwfcam:pw@127.0.0.1:8571/{'t' * 32}"
 
 
@@ -150,7 +157,7 @@ async def test_flow_validation_errors(hass: HomeAssistant, changes: dict, field:
     entry = _entry()
     entry.add_to_hass(hass)
     _, result = await _configure(hass, entry, _form(**changes))
-    assert result["type"] is FlowResultType.FORM and result["step_id"] == "init"
+    assert result["type"] is FlowResultType.FORM and result["step_id"] == "settings"
     assert result["errors"] == {field: key}
     assert CONF_EXTERNAL_ENABLED not in entry.options  # nothing was saved
 
@@ -171,7 +178,7 @@ async def test_flow_reports_a_port_used_by_another_camera(hass: HomeAssistant) -
     _, result = await _configure(hass, second, _form(external_port=8580))
     assert result["errors"] == {CONF_EXTERNAL_PORT: "port_in_use"}
     # The form suggests the first free port for a camera that never used the option.
-    fresh = await hass.config_entries.options.async_init(second.entry_id)
+    fresh = await _open_settings(hass, second.entry_id)
     assert fresh["data_schema"]({CONF_EXTERNAL_ALLOWED: "127.0.0.1"})[CONF_EXTERNAL_PORT] == 8560
 
 

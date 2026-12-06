@@ -42,11 +42,14 @@ every 2 s. A camera with sleep mode on goes dark after its idle time and then st
 unavailable; the sleep mode entity and the repair issue can only show up while the camera is awake.
 
 Controls only ever send the commands of a fixed allow-list (night vision, status LED, flip, mirror, brightness,
-contrast). The raw command service stays available for experiments; the "request sleep" command is blocked there too.
+contrast, password change). The raw command service stays available for experiments; the "request sleep" command and
+the password class are blocked there.
 A control action opens a short session when none is open and closes it right after; an open session (picture, status
 poll) is shared. Resolution is not offered: the camera ignores the command.
 
-Planned, once decoded from captures: camera password, switching sleep mode (the current state is read-only today),
+The camera password can be changed in the options (see "Change the camera password").
+
+Planned, once decoded from captures: switching sleep mode (the current state is read-only today),
 reboot.
 
 ## Installation
@@ -98,6 +101,8 @@ and its own entities; nothing is shared between them. With a host name as addres
 
 ### Options
 
+Configure opens a menu: **Stream and session** (the options below) and **Change camera password** (see further down).
+
 - **Built-in stream for Home Assistant** (default on): offers the camera to Home Assistant's go2rtc as a local stream
   source (WebRTC with sound, needs `ffmpeg`, see [docs/streaming.md](docs/streaming.md)).
 - **Stream source**: optional RTSP URL that overrides the built-in stream, for example the H.264 stream of the go2rtc
@@ -109,6 +114,27 @@ and its own entities; nothing is shared between them. With a host name as addres
   ready-to-paste source line. RTSP is not encrypted: see the security notes in
   [docs/streaming.md](docs/streaming.md#external-go2rtc-since-060).
 - **Session idle timeout**: seconds without viewers before the camera session is closed (10-600, default 30).
+
+### Change the camera password
+
+Settings -> Devices & services -> iWFCam -> Configure -> **Change camera password** (since 0.7.0; the camera must be connected).
+Enter the new password twice: 1 to 15 printable ASCII characters (no umlauts, no leading or trailing space), different
+from the current one.
+
+What happens: the new password is sent to the camera (twice, 100 ms apart, the camera acknowledges it), stored in the
+config entry at once and verified with a fresh login. A running stream is not interrupted and the entry is not
+reloaded. The result is one of three messages:
+
+- **changed**: the camera accepts the new password.
+- **not applied**: the camera kept the old password; the old one is restored, nothing changed.
+- **unverified**: the new password was sent but could not be confirmed (for example the camera went away). The new
+  password stays stored; if it is wrong, Home Assistant starts the usual re-authentication, where you enter the real one.
+
+Other clients need the new password afterwards: a go2rtc with a direct camera URL, other apps and the bridge.
+
+There is deliberately no service or action for this: data of a service call is visible on the event bus, in automation
+traces and in the logbook. The form of the options dialog is neither. Passwords are never logged; diagnostics redact
+the stored one and the control log shows only the length of the change command.
 
 ## Raw command service
 
@@ -125,7 +151,7 @@ data:
 The response lists every control record the camera sent within `wait` seconds (`type` 1 = camera originated command,
 2 = answer). Unknown commands can change camera settings, so try commands from captures, not random values.
 The command class `0x22` / sub `5` is refused: it puts the camera to sleep, and a sleeping camera cannot be woken over
-the LAN.
+the LAN. The class `0x12` (password change) is refused as well; use the options dialog for it.
 
 ## Development
 

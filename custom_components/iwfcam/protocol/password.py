@@ -63,3 +63,32 @@ def password_field(password: str, hashed: bool) -> bytes:
         raise PasswordTooLongError("password longer than 15 bytes")
     text = hashed_password(password).encode("ascii") if hashed else raw
     return text.ljust(PASSWORD_FIELD_LEN, b"\x00")
+
+
+# Printable ASCII range allowed in a camera password (space .. tilde).
+_PRINTABLE_FIRST = 0x20
+_PRINTABLE_LAST = 0x7E
+
+
+def is_printable_ascii(text: str) -> bool:
+    """True when every character is printable ASCII (0x20..0x7e)."""
+    return all(_PRINTABLE_FIRST <= ord(c) <= _PRINTABLE_LAST for c in text)
+
+
+def validate_new_password(new: str, current: str | None) -> str | None:
+    """Check a new camera password; return an error key or None when it is fine.
+
+    The result is a translation key, never a message: the password itself must
+    not end up in an exception text or a log line. Rules: not empty, printable
+    ASCII without leading / trailing space (front ends strip them), at most
+    15 characters (== bytes), different from the ``current`` password.
+    """
+    if not new:
+        return "password_empty"
+    if not is_printable_ascii(new) or new != new.strip(" "):
+        return "password_not_ascii"
+    if len(new) > MAX_PASSWORD_LEN:
+        return "password_too_long"
+    if new == current:
+        return "password_unchanged"
+    return None

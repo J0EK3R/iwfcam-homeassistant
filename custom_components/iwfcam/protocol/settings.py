@@ -8,7 +8,10 @@ The camera is configured with small control commands (see
 * class ``0x8``  / sub ``1`` and ``2`` - flip vertical / mirror horizontal,
   both are **toggles** (the same command twice restores the picture),
 * class ``0x6`` / ``0x7``, sub ``0..100`` - brightness / contrast, the value
-  is the sub command.
+  is the sub command,
+* class ``0x12`` / sub ``1``           - change the camera password, 68 byte plain
+  text payload ``char[32] old | char[32] new | u32 0`` (a credential command:
+  never logged, see :func:`is_credential_command`).
 
 State comes back in two records:
 
@@ -29,10 +32,11 @@ All parsers are pure functions on the payload (little endian) and raise
 from __future__ import annotations
 
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .control import CLASS_LIVE, build_control
 from .packet import ShortPacketError
+from .password import MAX_PASSWORD_LEN, PasswordTooLongError, is_printable_ascii
 
 # --- command classes and sub commands ---------------------------------------
 CLASS_SETTINGS = 0x13
@@ -49,6 +53,12 @@ CLASS_BRIGHTNESS = 0x06
 CLASS_CONTRAST = 0x07
 VALUE_MIN = 0
 VALUE_MAX = 100
+
+# Password change: class 0x12 / sub 1, payload char[32] old | char[32] new | u32 0.
+CLASS_PASSWORD = 0x12
+SUB_PASSWORD_CHANGE = 1
+_PASSWORD_FIELD = 32  # size of the old and of the new password field
+_PASSWORD_PAYLOAD_LEN = 2 * _PASSWORD_FIELD + 4
 
 # Sub commands of the stream parameter record (class 0): 8 | live mask.
 STREAM_PARAMS_SUBS = range(0x08, 0x0C)
@@ -76,7 +86,8 @@ class SettingCommand:
 
     cls: int
     sub: int
-    payload: bytes = b""
+    # repr=False: a password change carries secrets, they must not reach a log via repr().
+    payload: bytes = field(default=b"", repr=False)
 
 
 @dataclass(slots=True, frozen=True)
@@ -136,6 +147,45 @@ def is_toggle_command(cls: int, sub: int) -> bool:
     return cls == CLASS_IMAGE_FLIP
 
 
+def is_credential_command(cls: int, sub: int) -> bool:
+    """True for commands whose payload holds a password (class 0x12, any sub)."""
+    return cls == CLASS_PASSWORD
+
+
+def change_password_payload(old: str, new: str) -> bytes:
+    """The 68 byte payload of the password change.
+
+    ``old`` may be empty (camera without password); ``new`` must be 1..15
+    printable ASCII characters. Raises ``ValueError`` / ``PasswordTooLongError``
+    with generic messages: the values are never part of the text.
+    """
+    if not new:
+        raise ValueError("the new password must not be empty")
+    if not (is_printable_ascii(old) and is_printable_ascii(new)):
+        raise ValueError("passwords must be printable ASCII")
+    if len(old) > MAX_PASSWORD_LEN or len(new) > MAX_PASSWORD_LEN:
+        raise PasswordTooLongError("password longer than 15 characters")
+    pad = bytes(_PASSWORD_FIELD)
+    return (old.encode("ascii") + pad)[:_PASSWORD_FIELD] + (new.encode("ascii") + pad)[:_PASSWORD_FIELD] + bytes(4)
+
+
+def _valid_password_field(raw: bytes, minimum: int) -> bool:
+    """A field is ``minimum..15`` printable ASCII bytes followed only by NUL bytes."""
+    text = raw.rstrip(b"\x00")
+    return (
+        minimum <= len(text) <= MAX_PASSWORD_LEN
+        and all(0x20 <= b <= 0x7E for b in text)
+    )
+
+
+def _is_password_payload(payload: bytes) -> bool:
+    """Structural check of the 68 byte password change payload."""
+    if len(payload) != _PASSWORD_PAYLOAD_LEN or payload[-4:] != bytes(4):
+        return False
+    old, new = payload[:_PASSWORD_FIELD], payload[_PASSWORD_FIELD : 2 * _PASSWORD_FIELD]
+    return _valid_password_field(old, 0) and _valid_password_field(new, 1)
+
+
 def is_allowed_setting(cls: int, sub: int, payload: bytes = b"") -> bool:
     """True when (class, sub, payload) is one of the allow-listed writes."""
     if cls == CLASS_SETTINGS:
@@ -146,6 +196,8 @@ def is_allowed_setting(cls: int, sub: int, payload: bytes = b"") -> bool:
         return sub in (SUB_FLIP_VERTICAL, SUB_MIRROR_HORIZONTAL) and payload == b""
     if cls in (CLASS_BRIGHTNESS, CLASS_CONTRAST):
         return VALUE_MIN <= sub <= VALUE_MAX and payload == b""
+    if cls == CLASS_PASSWORD:
+        return sub == SUB_PASSWORD_CHANGE and _is_password_payload(payload)
     return False
 
 
@@ -156,6 +208,7 @@ def build_setting_command(session: int, cls: int, sub: int, payload: bytes = b""
     out-of-range brightness or a foreign payload).
     """
     if not is_allowed_setting(cls, sub, bytes(payload)):
+        # Generic text only: for class 0x12 the payload holds passwords.
         raise ValueError(f"class 0x{cls:x} / sub 0x{sub:x} is not an allowed settings command")
     return build_control(session, cls, sub, bytes(payload))
 
@@ -188,3 +241,8 @@ def brightness_command(value: int) -> SettingCommand:
 def contrast_command(value: int) -> SettingCommand:
     """Set the contrast (0..100); the value travels in the sub command."""
     return SettingCommand(CLASS_CONTRAST, int(value))
+
+
+def change_password_command(old: str, new: str) -> SettingCommand:
+    """Change the camera password from ``old`` to ``new`` (see :func:`change_password_payload`)."""
+    return SettingCommand(CLASS_PASSWORD, SUB_PASSWORD_CHANGE, change_password_payload(old, new))

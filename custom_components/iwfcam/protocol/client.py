@@ -28,7 +28,9 @@ neighbouring WLAN names) are kept out of that log.
 Writes are limited to the allow-listed settings commands of
 :mod:`.settings` (:meth:`IWFCamClient.async_send_setting`); the raw command
 method stays available for decoding work, with class 0x22 / sub 5 (request
-sleep) blocked everywhere.
+sleep) blocked everywhere. The password change (class 0x12) is the one credential
+command: :meth:`IWFCamClient.async_change_password` sends it, the raw command method
+refuses it, and its payload is never logged.
 
 Status values (battery, sleep mode, Wi-Fi signal, versions, night vision,
 status LED, brightness, contrast) are merged into
@@ -84,12 +86,21 @@ from .packet import (
     ShortPacketError,
     split_records,
 )
-from .password import DEFAULT_CAMERA_PASSWORD, MAX_PASSWORD_LEN, PasswordTooLongError, password_field
+from .password import (
+    DEFAULT_CAMERA_PASSWORD,
+    MAX_PASSWORD_LEN,
+    PasswordTooLongError,
+    password_field,
+    validate_new_password,
+)
 from .search import CameraInfo, CameraNotFoundError, async_search, resolve_host
 from .settings import (
+    CLASS_PASSWORD,
     CLASS_SETTINGS,
     SUB_SETTINGS_READ,
     build_setting_command,
+    change_password_command,
+    is_credential_command,
     is_stream_params,
     is_toggle_command,
 )
@@ -141,6 +152,7 @@ RESEND_AFTER = 1.0  # an idempotent command is sent a second time after this lon
 CONFIRM_WAIT = 1.5  # how long to wait for the pushed settings record
 CONFIRM_READ_WAIT = 1.0  # how long to wait for the fallback read of the settings record
 _POLL_STEP = 0.02  # resolution of the wait loops
+PASSWORD_RESEND_GAP = 0.1  # the password change record is sent twice, this far apart
 
 
 class SettingNotAcknowledged(ConnectionError):
@@ -611,7 +623,7 @@ class IWFCamClient:
                         if candidate == DEFAULT_CAMERA_PASSWORD:
                             _LOGGER.warning(
                                 "camera accepted the factory password 8888: "
-                                "set a real password in the camera app"
+                                "change it in the integration options"
                             )
                     self.accepted_password = candidate
                     return
@@ -825,6 +837,8 @@ class IWFCamClient:
         """
         if is_blocked_command(cls, sub):
             raise ValueError(f"command 0x{cls:x} / 0x{sub:x} is blocked (puts the camera to sleep)")
+        if is_credential_command(cls, sub):
+            raise ValueError("credential commands cannot be sent as raw commands")
         session = await self._async_session()
         collected: list[ControlRecord] = []
         session.collectors.append(collected)
@@ -888,6 +902,57 @@ class IWFCamClient:
                     session.collectors.remove(collected)
                 await self._release_if_unused(session, opened_here, demand_mark)
 
+    def set_password(self, password: str | None) -> None:
+        """Use ``password`` for every later login (in place, the session is kept).
+
+        ``None`` forgets the accepted password, so the factory default 8888 and
+        the empty password are tried again. Used after a password change and for
+        its rollback; the running session stays valid (the camera keeps it).
+        """
+        self._password = password
+        self.accepted_password = password
+
+    async def async_change_password(self, new: str) -> None:
+        """Change the camera password from the accepted one to ``new``.
+
+        Sends the class 0x12 / sub 1 record twice (0 and +100 ms) and waits
+        for the acknowledgement. The running session
+        and its subscribers are not touched. Does **not** call
+        :meth:`set_password`: the caller decides after verifying the result, so
+        a failed attempt cannot corrupt the client.
+
+        Raises ``ValueError`` (a validation key such as ``password_empty``, no
+        value), :class:`AuthError` when the current password is unknown and
+        :class:`SettingNotAcknowledged` when the camera did not answer (its
+        state is unknown). Neither passwords nor payloads are logged.
+        """
+        async with self._write_lock:
+            session = await self._async_session()  # also learns accepted_password
+            old = self.accepted_password
+            if old is None:
+                raise AuthError("the current camera password is unknown")
+            error = validate_new_password(new, old)
+            if error is not None:
+                raise ValueError(error)
+            collected: list[ControlRecord] = []
+            session.collectors.append(collected)
+            try:
+                command = change_password_command(old, new)
+                raw = build_setting_command(session.id, command.cls, command.sub, command.payload)
+                self._log_control("tx", parse_control(RECORD_CONTROL, raw))
+                session.send(raw)
+                await asyncio.sleep(PASSWORD_RESEND_GAP)
+                session.send(raw)  # identical duplicate; harmless once the change is applied
+
+                def acked() -> bool:
+                    return any(r.type == RECORD_CONTROL_RESPONSE and r.cls == CLASS_PASSWORD for r in collected)
+
+                if not await self._wait_until(acked, ACK_WAIT):
+                    raise SettingNotAcknowledged("camera did not acknowledge the password change")
+            finally:
+                if collected in session.collectors:
+                    session.collectors.remove(collected)
+
     async def _send_and_wait_ack(
         self, session: _Session, collected: list[ControlRecord], raw: bytes, cls: int, toggle: bool
     ) -> None:
@@ -931,10 +996,13 @@ class IWFCamClient:
     def _log_control(self, direction: str, record: ControlRecord) -> None:
         """Append a control record to the diagnostics log.
 
-        The payload of the Wi-Fi record (neighbouring WLAN names) is dropped;
-        only its length is kept.
+        The payload of the Wi-Fi record (neighbouring WLAN names) and of every
+        credential command (passwords) is dropped; only its length is kept.
         """
         length = len(record.payload)
+        if direction == "tx" and is_credential_command(record.cls, record.sub):
+            # Passwords: keep class, sub and length, never the payload (or the raw record).
+            record = ControlRecord(record.type, record.session, record.cls, record.sub, b"", b"")
         if direction == "rx" and not self.log_private and (record.cls, record.sub) == (CLASS_WIFI, SUB_WIFI):
             record = ControlRecord(record.type, record.session, record.cls, record.sub, b"", b"")
         self.control_log.append(LoggedControl(time.time(), direction, record, length))

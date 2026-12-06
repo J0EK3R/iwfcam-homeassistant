@@ -45,6 +45,14 @@
     "step": {
       "init": {
         "title": "iWFCam options",
+        "description": "What do you want to change?",
+        "menu_options": {
+          "settings": "Stream and session",
+          "password": "Change camera password"
+        }
+      },
+      "settings": {
+        "title": "iWFCam options",
         "data": {
           "builtin_stream": "Built-in stream for Home Assistant",
           "stream_source": "Stream source (RTSP URL)",
@@ -78,6 +86,17 @@
       "go2rtc_line": {
         "title": "Source for go2rtc",
         "description": "Add this line as a source in go2rtc. It contains the login, do not share it. For browsers and Home Assistant use ffmpeg:<line>#video=h264#audio=opus.\n\n{line}"
+      },
+      "password": {
+        "title": "Change camera password",
+        "description": "The new password is sent to the camera, stored here and verified with a new login. The running stream is not interrupted. Other clients (go2rtc with a direct camera URL, the vendor app, the bridge) must use the new password afterwards.",
+        "data": {
+          "new_password": "New password",
+          "new_password_repeat": "Repeat new password"
+        },
+        "data_description": {
+          "new_password": "1 to 15 printable ASCII characters (no leading or trailing space)."
+        }
       }
     },
     "error": {
@@ -88,7 +107,22 @@
       "open_without_auth": "Without a login only a loopback listener or networks of /24 (IPv6 /64) and narrower are allowed.",
       "invalid_username": "Use 1-32 letters, digits, dots, dashes or underscores.",
       "password_too_short": "The password needs at least 12 characters.",
-      "invalid_auth_mode": "Choose digest, basic or none."
+      "invalid_auth_mode": "Choose digest, basic or none.",
+      "password_empty": "The password must not be empty.",
+      "password_too_long": "The password can have at most 15 characters.",
+      "password_not_ascii": "Only printable ASCII characters are allowed, without leading or trailing space.",
+      "password_mismatch": "The two entries do not match.",
+      "password_unchanged": "The new password is the same as the current one.",
+      "cannot_connect": "The camera does not answer. The password was not changed.",
+      "sessions_full": "All 8 session slots of the camera are in use. Try again in a minute.",
+      "invalid_auth": "The camera rejected the stored password.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "entry_not_loaded": "The camera is not loaded. The password can only be changed while the camera is connected.",
+      "password_changed": "The password was changed and confirmed with a new login.",
+      "password_not_applied": "The camera kept the old password. Nothing was changed.",
+      "password_unverified": "The new password was sent, but the camera could not confirm it. Check the password in the re-authentication prompt."
     }
   },
   "entity": {
@@ -171,6 +205,9 @@
     },
     "setting_not_confirmed": {
       "message": "The camera acknowledged the command but did not report the new state."
+    },
+    "credential_command": {
+      "message": "Passwords can only be changed in the integration options, not with this service."
     }
   },
   "issues": {

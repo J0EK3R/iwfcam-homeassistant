@@ -14,6 +14,9 @@ with an empty type 2 record of its class (sub 0) and, for class 0x13, followed
 by a pushed settings record (0x13 / 1). A live request is answered with the
 stream parameters (0x0 / 8|mask). All values are made up (documentation
 addresses, ``TestNet-*`` network names).
+
+The login password is enforced against ``FakeCam.password`` and can be changed with the
+class 0x12 / sub 1 command (68 byte plain text payload, acknowledged with ``0x12 / 0``).
 """
 
 from __future__ import annotations
@@ -172,6 +175,10 @@ class FakeCamConfig:
     no_ack: bool = False  # never acknowledge a settings command
     no_push: bool = False  # do not push the settings record after a 0x13 command
     ack_delay: float = 0.0  # seconds between receiving a settings command and its ack
+    # Password change switches.
+    ignore_password_change: bool = False  # acknowledge but never apply (NOT_APPLIED path)
+    no_password_ack: bool = False  # apply but never acknowledge (lost-ack path)
+    max_sessions: int | None = None  # login result 2 when this many other clients are logged in
     # Initial settings state of the camera.
     ir: bool = False
     led_off: bool = False
@@ -218,6 +225,10 @@ class FakeCam:
         self.logouts = 0
         self.status_requests: list[tuple[int, int]] = []  # status reads received
         self.received: list[tuple[int, int, bytes]] = []  # settings commands received
+        self.password = self.cfg.password  # the password the camera currently enforces
+        self.password_changes: list[tuple[str, str]] = []  # applied (old, new) pairs
+        self.rejected_password_changes = 0  # commands whose old password did not match
+        self.slots: set[tuple[str, int]] = set()  # clients with a session slot
         self.forbidden: list[tuple[int, int]] = []  # commands that must never arrive
         self.ir = self.cfg.ir
         self.led_off = self.cfg.led_off
@@ -307,15 +318,21 @@ class FakeCam:
         field_ = data[0x20:0x30]
         self.passwords.append(field_)
         text = field_.rstrip(b"\x00").decode()
-        password_ok = (self.cfg.accept_hashed and text == hashed_password(self.cfg.password)) or (
-            self.cfg.accept_plain and text == self.cfg.password
+        password_ok = (self.cfg.accept_hashed and text == hashed_password(self.password)) or (
+            self.cfg.accept_plain and text == self.password
         )
-        ok = password_ok and not self.cfg.sessions_full
+        full = self.cfg.sessions_full or (
+            self.cfg.max_sessions is not None
+            and addr not in self.slots
+            and len(self.slots) >= self.cfg.max_sessions
+        )
+        ok = password_ok and not full
         resp = bytearray(build_login_header(CMD_CONNECT_RESPONSE, 84)) + bytearray(84)
-        result = 2 if self.cfg.sessions_full else 3  # 2 = all slots in use, 3 = wrong password
+        result = 2 if full else 3  # 2 = all slots in use, 3 = wrong password
         struct.pack_into("<II", resp, 0x14, 0 if ok else result, 1 if ok else 0)
         if ok:
             self.client = addr
+            self.slots.add(addr)
         proto.transport.sendto(bytes(resp), addr)
 
     def _on_control(self, proto, rec, addr) -> None:
@@ -324,6 +341,9 @@ class FakeCam:
             return
         if rec.cls == CLASS_LOGOUT:
             self.logouts += 1
+            self.slots.discard(addr)
+            if self.client == addr and self.slots:
+                self.client = next(iter(self.slots))  # pushes go to a client that is still logged in
             if self._pusher is not None:
                 self._pusher.cancel()
                 self._pusher = None
@@ -337,6 +357,9 @@ class FakeCam:
             # Request sleep: the camera would vanish from the LAN. Never allowed.
             self.forbidden.append((rec.cls, rec.sub))
             raise AssertionError("the fake camera received 0x22 / 5 (request sleep)")
+        if rec.cls == 0x12 and rec.sub == 1:
+            self._on_password_change(proto, rec, addr)
+            return
         if self._is_setting(rec.cls, rec.sub):
             self._on_setting(proto, rec, addr)
             return
@@ -371,6 +394,28 @@ class FakeCam:
         if reply is not None:
             body = build_control(rec.session, rec.cls, rec.sub, reply)[8:]
             proto.transport.sendto(build_record(RECORD_CONTROL_RESPONSE, body), addr)
+
+    def _on_password_change(self, proto, rec, addr) -> None:
+        """Apply a password change when the old password matches; always acknowledge.
+
+        Sessions that are already logged in stay valid, only new logins need the new
+        password. The duplicate the client sends 100 ms later no longer matches (old !=
+        new password now) and is merely acknowledged.
+        """
+        assert len(rec.payload) == 68, "password change payload must be 68 bytes"
+        self.received.append((rec.cls, rec.sub, rec.payload))
+        old = rec.payload[:32].rstrip(b"\x00").decode()
+        new = rec.payload[32:64].rstrip(b"\x00").decode()
+        if old != self.password:
+            self.rejected_password_changes += 1
+        elif not self.cfg.ignore_password_change:
+            self.password = new
+            self.cfg.password = new  # keep the config in sync for tests that read it
+            self.password_changes.append((old, new))
+        if self.cfg.no_password_ack:
+            return
+        body = build_control(0, 0x12, 0, b"")[8:]
+        proto.transport.sendto(build_record(RECORD_CONTROL_RESPONSE, body), addr)
 
     def _status_payload(self, cls: int, sub: int) -> bytes:
         """Payload of the status record (cls, sub) built from the configured values."""

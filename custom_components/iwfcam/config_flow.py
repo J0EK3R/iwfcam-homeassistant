@@ -4,8 +4,10 @@
   (empty = try the factory default 8888 and the empty password).
 * pick: choose one camera when the broadcast found several.
 * reauth: new password after the camera rejected the stored one.
-* options: optional RTSP stream source (go2rtc), the session idle timeout and the
-  access-controlled stream for an external go2rtc (with a step that shows the source line).
+* options: a menu with the stream settings (built-in stream, RTSP stream source, session idle
+  timeout, the access-controlled stream for an external go2rtc with a step that shows the source
+  line) and "change camera password". The password is deliberately changed in this flow and not
+  by a service: form data is neither an event nor traced nor logged by HA.
 
 The connection test logs in once and sets the camera clock, then closes the
 session again (stream off), so no session slot stays occupied.
@@ -16,12 +18,13 @@ from __future__ import annotations
 import ipaddress
 import logging
 from collections.abc import Mapping
+from enum import StrEnum
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.config_entries import ConfigEntryState, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.const import CONF_HOST, CONF_PASSWORD
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
     BooleanSelector,
     NumberSelector,
@@ -71,7 +74,9 @@ from .protocol import (
     LoginError,
     PasswordTooLongError,
     SessionsFullError,
+    SettingNotAcknowledged,
     async_search,
+    validate_new_password,
 )
 from .stream.access import (
     build_source_line,
@@ -88,6 +93,10 @@ _LOGGER = logging.getLogger(__name__)
 
 # How long the broadcast search of the config flow listens for answers.
 DISCOVERY_TIMEOUT = 3.0
+
+# Field names of the password change form.
+CONF_NEW_PASSWORD = "new_password"
+CONF_NEW_PASSWORD_REPEAT = "new_password_repeat"
 
 _PASSWORD_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 
@@ -113,6 +122,131 @@ async def _async_validate(host: str, password: str | None) -> tuple[CameraInfo, 
         raise ValueError("cannot_connect") from err
     finally:
         await client.async_close()
+
+
+class PasswordResult(StrEnum):
+    """Outcome of :func:`async_change_camera_password` (the camera was reached)."""
+
+    CHANGED = "password_changed"  # new password active and verified by a fresh login
+    NOT_APPLIED = "password_not_applied"  # camera proven unchanged, old password restored
+    UNVERIFIED = "password_unverified"  # new password kept, could not be confirmed (reauth is the net)
+
+
+# Errors of the form that are translation keys; anything else is shown as "unknown".
+_FORM_ERRORS = frozenset(
+    {
+        "password_empty",
+        "password_too_long",
+        "password_not_ascii",
+        "password_unchanged",
+        "cannot_connect",
+        "sessions_full",
+        "invalid_auth",
+    }
+)
+
+# Result of a throw-away login (see _async_probe).
+_ACCEPTED, _REJECTED, _FULL, _UNREACHABLE = "accepted", "rejected", "sessions_full", "unreachable"
+
+
+async def _async_probe(host: str, password: str, uid: str | None) -> str:
+    """Log in with a throw-away client and say how the camera reacted.
+
+    Returns ``accepted`` (right camera, password works), ``rejected`` (wrong
+    password), ``sessions_full`` or ``unreachable`` (also: a different camera).
+    """
+    try:
+        info, _ = await _async_validate(host, password)
+    except ValueError as err:
+        return {"invalid_auth": _REJECTED, "sessions_full": _FULL}.get(str(err), _UNREACHABLE)
+    return _ACCEPTED if uid is None or info.uid == uid else _UNREACHABLE
+
+
+def _store_password(hass: HomeAssistant, entry: IWFCamConfigEntry, password: str) -> None:
+    """Switch the shared client and the config entry to ``password``, without a reload.
+
+    Only entry.data changes; the update listener reloads on option changes only.
+    The coordinators poll through the same client, so their next login uses the new
+    password. A poll racing with this switch costs at most one transient failure.
+    """
+    entry.runtime_data.client.set_password(password)
+    hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_PASSWORD: password})
+
+
+async def _async_verify(entry: IWFCamConfigEntry, password: str) -> str:
+    """Verify ``password`` with a fresh login; free a session slot once if the camera is full.
+
+    The shared session is not used, so a running stream is not interrupted. Only when
+    all 8 slots are taken the shared session is closed (consumers reconnect on demand).
+    """
+    host = entry.data[CONF_HOST]
+    result = await _async_probe(host, password, entry.unique_id)
+    if result == _FULL:
+        await entry.runtime_data.client.async_close()
+        result = await _async_probe(host, password, entry.unique_id)
+    return result
+
+
+async def _async_resolve_after_send(
+    hass: HomeAssistant, entry: IWFCamConfigEntry, old: str, new: str
+) -> PasswordResult:
+    """The camera acknowledged (or may have taken) the change: store and verify ``new``.
+
+    Stores the new password at once (the camera has already switched; persisting first
+    means nothing can lose it), then verifies. A rejected new password is followed by a
+    probe of the old one: accepted -> the camera never applied the change, roll back.
+    """
+    _store_password(hass, entry, new)
+    verdict = await _async_verify(entry, new)
+    if verdict == _ACCEPTED:
+        return PasswordResult.CHANGED
+    if verdict == _REJECTED and await _async_verify(entry, old) == _ACCEPTED:
+        _store_password(hass, entry, old)
+        return PasswordResult.NOT_APPLIED
+    # Unknown state (camera most likely uses the new password): keep it; the next poll with
+    # a wrong password starts the reauth flow, which verifies and repairs the stored value.
+    return PasswordResult.UNVERIFIED
+
+
+async def async_change_camera_password(
+    hass: HomeAssistant, entry: IWFCamConfigEntry, new: str
+) -> PasswordResult:
+    """Change the password of a loaded camera and keep the integration consistent.
+
+    Raises ``ValueError(key)`` for problems before anything was sent (``password_*``,
+    ``cannot_connect``, ``sessions_full``, ``invalid_auth``): nothing is stored then.
+    Passwords are never part of an exception text or a log line.
+    """
+    client = entry.runtime_data.client
+    error = validate_new_password(new, client.accepted_password or entry.data.get(CONF_PASSWORD))
+    if error is not None:
+        raise ValueError(error)
+    try:
+        await client.async_change_password(new)
+    except SettingNotAcknowledged:
+        return await _async_resolve_lost_ack(hass, entry, client.accepted_password or "", new)
+    except AuthError as err:
+        raise ValueError("invalid_auth") from err
+    except SessionsFullError as err:
+        raise ValueError("sessions_full") from err
+    except ValueError as err:
+        raise ValueError(str(err) if str(err) in _FORM_ERRORS else "unknown") from err
+    except (CameraNotFoundError, LoginError, OSError, TimeoutError) as err:
+        raise ValueError("cannot_connect") from err
+    return await _async_resolve_after_send(hass, entry, client.accepted_password or "", new)
+
+
+async def _async_resolve_lost_ack(
+    hass: HomeAssistant, entry: IWFCamConfigEntry, old: str, new: str
+) -> PasswordResult:
+    """No acknowledgement: find out which password the camera uses before storing anything."""
+    verdict = await _async_verify(entry, new)
+    if verdict == _ACCEPTED:
+        _store_password(hass, entry, new)  # the ack was merely lost
+        return PasswordResult.CHANGED
+    if verdict == _REJECTED and await _async_verify(entry, old) == _ACCEPTED:
+        return PasswordResult.NOT_APPLIED  # nothing changed, nothing stored
+    raise ValueError("cannot_connect")  # state not provable: keep the old password everywhere
 
 
 def _entry_title(host: str, uid: str) -> str:
@@ -240,7 +374,7 @@ class IWFCamConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class IWFCamOptionsFlow(OptionsFlow):
-    """Options: built-in stream, stream source override, idle timeout and the external go2rtc stream.
+    """Options: a menu with the stream settings (incl. the external go2rtc stream) and the password change.
 
     The external stream form is validated; when it is enabled a second step
     shows the ready-to-paste go2rtc source line before the options are saved.
@@ -248,6 +382,42 @@ class IWFCamOptionsFlow(OptionsFlow):
 
     def __init__(self) -> None:
         self._pending: dict[str, Any] = {}  # validated options waiting for the confirmation step
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Menu: stream settings or change the camera password."""
+        return self.async_show_menu(step_id="init", menu_options=["settings", "password"])
+
+    async def async_step_password(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Ask for the new password twice, change it and verify it.
+
+        The flow ends with an abort and never creates an entry: the password must not
+        become part of the entry options. The only copy is entry.data[password].
+        """
+        entry = self.config_entry
+        if entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="entry_not_loaded")
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            new = user_input[CONF_NEW_PASSWORD]
+            if new != user_input[CONF_NEW_PASSWORD_REPEAT]:
+                errors["base"] = "password_mismatch"
+            else:
+                try:
+                    result = await async_change_camera_password(self.hass, entry, new)
+                except ValueError as err:
+                    errors["base"] = str(err)
+                else:
+                    return self.async_abort(reason=result.value)
+        return self.async_show_form(
+            step_id="password",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_NEW_PASSWORD): _PASSWORD_SELECTOR,
+                    vol.Required(CONF_NEW_PASSWORD_REPEAT): _PASSWORD_SELECTOR,
+                }
+            ),
+            errors=errors,
+        )
 
     def _other_options(self) -> list[Mapping[str, Any]]:
         """Options of the other camera entries (for the port conflict check)."""
@@ -261,8 +431,8 @@ class IWFCamOptionsFlow(OptionsFlow):
         host = source_host(self.hass, str(options.get(CONF_EXTERNAL_LISTEN, DEFAULT_EXTERNAL_LISTEN)))
         return build_source_line(options, host)
 
-    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """The options form; validates the external stream fields."""
+    async def async_step_settings(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """The stream settings form; validates the external stream fields."""
         errors: dict[str, str] = {}
         current = {**external_defaults(), CONF_EXTERNAL_PORT: suggest_port(self._other_options()),
                    **self.config_entry.options}
@@ -278,7 +448,7 @@ class IWFCamOptionsFlow(OptionsFlow):
                 return await self.async_step_go2rtc_line()
             current = {**current, **user_input}  # keep what the user typed
         return self.async_show_form(
-            step_id="init",
+            step_id="settings",
             data_schema=self._schema(current),
             errors=errors,
             description_placeholders={"line": self._line(self.config_entry.options)},

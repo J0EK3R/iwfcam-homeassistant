@@ -45,6 +45,14 @@
     "step": {
       "init": {
         "title": "iWFCam-Optionen",
+        "description": "Was möchten Sie ändern?",
+        "menu_options": {
+          "settings": "Stream und Sitzung",
+          "password": "Kamera-Passwort ändern"
+        }
+      },
+      "settings": {
+        "title": "iWFCam-Optionen",
         "data": {
           "builtin_stream": "Integrierter Stream für Home Assistant",
           "stream_source": "Stream-Quelle (RTSP-URL)",
@@ -78,6 +86,17 @@
       "go2rtc_line": {
         "title": "Quelle für go2rtc",
         "description": "Trage diese Zeile als Quelle in go2rtc ein. Sie enthält die Anmeldedaten, gib sie nicht weiter. Für Browser und Home Assistant: ffmpeg:<Zeile>#video=h264#audio=opus.\n\n{line}"
+      },
+      "password": {
+        "title": "Kamera-Passwort ändern",
+        "description": "Das neue Passwort wird an die Kamera gesendet, hier gespeichert und mit einer neuen Anmeldung geprüft. Der laufende Stream wird nicht unterbrochen. Andere Programme (go2rtc mit direkter Kamera-URL, Hersteller-App, Bridge) müssen danach das neue Passwort verwenden.",
+        "data": {
+          "new_password": "Neues Passwort",
+          "new_password_repeat": "Neues Passwort wiederholen"
+        },
+        "data_description": {
+          "new_password": "1 bis 15 druckbare ASCII-Zeichen (keine Umlaute, kein Leerzeichen am Anfang oder Ende)."
+        }
       }
     },
     "error": {
@@ -88,7 +107,22 @@
       "open_without_auth": "Ohne Anmeldung sind nur ein Loopback-Listener oder Netze ab /24 (IPv6 /64) und enger erlaubt.",
       "invalid_username": "Verwende 1-32 Buchstaben, Ziffern, Punkte, Bindestriche oder Unterstriche.",
       "password_too_short": "Das Passwort braucht mindestens 12 Zeichen.",
-      "invalid_auth_mode": "Wähle Digest, Basic oder Keine."
+      "invalid_auth_mode": "Wähle Digest, Basic oder Keine.",
+      "password_empty": "Das Passwort darf nicht leer sein.",
+      "password_too_long": "Das Passwort darf höchstens 15 Zeichen haben.",
+      "password_not_ascii": "Erlaubt sind nur druckbare ASCII-Zeichen, ohne Leerzeichen am Anfang oder Ende.",
+      "password_mismatch": "Die beiden Eingaben stimmen nicht überein.",
+      "password_unchanged": "Das neue Passwort ist identisch mit dem aktuellen.",
+      "cannot_connect": "Die Kamera antwortet nicht. Das Passwort wurde nicht geändert.",
+      "sessions_full": "Alle 8 Sitzungsplätze der Kamera sind belegt. Bitte in einer Minute erneut versuchen.",
+      "invalid_auth": "Die Kamera hat das gespeicherte Passwort abgelehnt.",
+      "unknown": "Unerwarteter Fehler."
+    },
+    "abort": {
+      "entry_not_loaded": "Die Kamera ist nicht geladen. Das Passwort kann nur bei einer verbundenen Kamera geändert werden.",
+      "password_changed": "Das Passwort wurde geändert und mit einer neuen Anmeldung bestätigt.",
+      "password_not_applied": "Die Kamera hat das alte Passwort behalten. Es wurde nichts geändert.",
+      "password_unverified": "Das neue Passwort wurde gesendet, die Kamera konnte es aber nicht bestätigen. Prüfen Sie das Passwort in der Aufforderung zur erneuten Anmeldung."
     }
   },
   "entity": {
@@ -171,6 +205,9 @@
     },
     "setting_not_confirmed": {
       "message": "Die Kamera hat den Befehl bestätigt, aber den neuen Zustand nicht gemeldet."
+    },
+    "credential_command": {
+      "message": "Passwörter lassen sich nur in den Optionen der Integration ändern, nicht mit diesem Dienst."
     }
   },
   "issues": {

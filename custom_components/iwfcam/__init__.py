@@ -6,8 +6,9 @@ a port of https://github.com/J0EK3R/iwfcam-bridge.
 
 The integration reads freely and writes only the allow-listed settings commands
 (night vision, status LED, flip, mirror, brightness, contrast). The raw command
-service stays available; the "request sleep" command (class 0x22 / sub 5) is
-refused everywhere.
+service stays available; the "request sleep" command (class 0x22 / sub 5) and the
+credential command class 0x12 (password change) are refused there. The password is
+changed only through the options flow (a service call would expose it on the event bus).
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ from .coordinator import (
     async_register_device,
     sleep_issue_id,
 )
-from .protocol import IWFCamClient, LoginError, is_blocked_command, resolve_host
+from .protocol import IWFCamClient, LoginError, is_blocked_command, is_credential_command, resolve_host
 from .stream.manager import (
     async_acquire_server,
     async_release_server,
@@ -97,6 +98,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="entry_not_loaded"
             )
+        if is_credential_command(call.data[ATTR_CLASS], call.data[ATTR_SUB]):
+            # Checked before the payload is decoded: service data is visible on the event bus.
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="credential_command")
         try:
             payload = bytes.fromhex(
                 call.data[ATTR_PAYLOAD].replace(" ", "").replace(":", "").replace("0x", "")
