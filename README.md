@@ -18,6 +18,7 @@ password, sleep mode, ...) are not decoded yet; the integration contains the too
 | Entity / function | What it does |
 | --- | --- |
 | Camera | MJPEG picture straight from the camera (snapshot and MJPEG stream). With Home Assistant's go2rtc also a WebRTC live view **with sound**, no bridge needed (see [docs/streaming.md](docs/streaming.md)). The camera session is opened on demand, shared by everything, and closed after the idle timeout (default 30 s). |
+| External go2rtc stream (option) | Optional access-controlled RTSP stream per camera for a go2rtc outside Home Assistant or Frigate: own port, allowed addresses, Digest / Basic login, secret path; the integration stays the only client of the camera (see [docs/streaming.md](docs/streaming.md)). Off by default. |
 | Connectivity (binary sensor) | On while the camera answers the LAN search (polled every 30 s). |
 | Session (sensor) | `idle`, `connected` or `streaming`. Session port and frame counter are available as disabled diagnostic sensors. |
 | Battery (sensor) | Battery level in percent. |
@@ -103,6 +104,10 @@ and its own entities; nothing is shared between them. With a host name as addres
   bridge (`rtsp://127.0.0.1:8554/cam1_h264`, see the bridge's
   [go2rtc docs](https://github.com/J0EK3R/iwfcam-bridge/blob/main/docs/go2rtc.md)). Use it with an external go2rtc, Frigate
   or a pre-transcoded stream.
+- **Stream for an external go2rtc** (default off): a second RTSP listener on a fixed port with allowed client addresses,
+  Digest / Basic login and a secret path, for a go2rtc on another host or Frigate. The options dialog shows the
+  ready-to-paste source line. RTSP is not encrypted: see the security notes in
+  [docs/streaming.md](docs/streaming.md#external-go2rtc-since-060).
 - **Session idle timeout**: seconds without viewers before the camera session is closed (10-600, default 30).
 
 ## Raw command service
