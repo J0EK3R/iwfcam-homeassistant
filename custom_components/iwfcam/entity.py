@@ -2,13 +2,52 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_FIRMWARE, CONF_HW_VERSION, CONF_UID, DOMAIN
 from .coordinator import IWFCamCoordinator, IWFCamStatusCoordinator, device_connections
+from .protocol import (
+    CameraNotFoundError,
+    CameraStatus,
+    IWFCamClient,
+    LoginError,
+    SettingCommand,
+    SettingNotAcknowledged,
+)
+
+
+async def async_apply_setting(
+    client: IWFCamClient,
+    command: SettingCommand,
+    *,
+    confirm: Callable[[CameraStatus], bool] | None = None,
+    assume: CameraStatus | None = None,
+) -> bool:
+    """Send an allow-listed settings command and map failures to ``HomeAssistantError``.
+
+    Returns whether ``confirm`` holds after the write (True without ``confirm``).
+    Shared by the switches, buttons and numbers.
+    """
+    try:
+        return await client.async_send_setting(
+            command.cls, command.sub, command.payload, confirm=confirm, assume=assume
+        )
+    except SettingNotAcknowledged as err:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN, translation_key="setting_not_acknowledged"
+        ) from err
+    except (CameraNotFoundError, LoginError, OSError, TimeoutError) as err:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="setting_failed",
+            translation_placeholders={"error": str(err) or type(err).__name__},
+        ) from err
 
 
 def _device_info(entry: ConfigEntry) -> DeviceInfo:

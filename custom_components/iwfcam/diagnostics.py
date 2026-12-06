@@ -39,7 +39,7 @@ async def async_get_config_entry_diagnostics(
             "streaming": client.streaming,
             "session_id": client.session_id,
             "frame_size": client.frame_size,
-            # Payload of the stream parameter record (class 0 / sub 0x0b).
+            # Payload of the stream parameter record (class 0 / sub 8..0xb).
             "stream_params_hex": client.stream_params.hex(" ") if client.stream_params else None,
         },
         # Parsed status values; numbers only, no network names.

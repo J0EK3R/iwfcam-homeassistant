@@ -14,8 +14,10 @@ from custom_components.iwfcam.protocol import (
     resolve_host,
 )
 from custom_components.iwfcam.protocol import client as client_mod
+from custom_components.iwfcam.protocol.control import build_control
+from custom_components.iwfcam.protocol.status import CameraStatus
 
-from .fakecam import FAKE_JPEG, FakeCam, FakeCamConfig
+from .fakecam import FAKE_JPEG, FakeCam, FakeCamConfig, stream_params
 
 
 @pytest.fixture
@@ -154,7 +156,7 @@ async def test_status_poll_sends_reads_only(status_cam: FakeCam) -> None:
     await client.async_read_status(wait=2)
     await client.async_read_status(wait=2)  # second poll: versions are known already
     await asyncio.sleep(0.1)
-    assert set(status_cam.status_requests) <= {(0x22, 0), (0xE, 2), (0x1A, 0)}
+    assert set(status_cam.status_requests) <= {(0x22, 0), (0xE, 2), (0x1A, 0), (0x13, 1)}
     assert status_cam.status_requests.count((0x1A, 0)) == 1  # device info only until known
     assert status_cam.raw_commands == []  # nothing else, in particular never 0x22 / 5
     assert (0x22, 5) not in status_cam.status_requests
@@ -252,3 +254,169 @@ async def test_log_private_keeps_full_records(status_cam: FakeCam) -> None:
     assert (0xD, 9) in classes
     assert any(b"TestNet" in e.record.payload for e in client.control_log)
     await client.async_close()
+
+
+# ------------------------------------------------------------- settings writes
+
+
+@pytest.fixture
+def fast_timing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shorter ack / confirm waits so the negative tests do not take seconds."""
+    monkeypatch.setattr(client_mod, "ACK_WAIT", 0.6)
+    monkeypatch.setattr(client_mod, "RESEND_AFTER", 0.3)
+    monkeypatch.setattr(client_mod, "CONFIRM_WAIT", 0.4)
+    monkeypatch.setattr(client_mod, "CONFIRM_READ_WAIT", 0.4)
+
+
+async def test_night_vision_on_off_via_push(cam: FakeCam) -> None:
+    client = _client(cam)
+    ok = await client.async_send_setting(0x13, 3, confirm=lambda s: s.night_vision is True)
+    assert ok and client.status.night_vision is True and cam.ir
+    assert cam.received == [(0x13, 3, b"")]  # exactly one command
+    ok = await client.async_send_setting(0x13, 4, confirm=lambda s: s.night_vision is False)
+    assert ok and client.status.night_vision is False and not cam.ir
+    assert cam.received[-1] == (0x13, 4, b"")
+
+
+async def test_status_led_polarity(cam: FakeCam) -> None:
+    client = _client(cam)
+    off = bytes.fromhex("ff000100ff00000000000000")
+    on = bytes.fromhex("ff000000ff00000000000000")
+    assert await client.async_send_setting(0x13, 5, off, confirm=lambda s: s.status_led is False)
+    assert cam.led_off and client.status.status_led is False
+    assert await client.async_send_setting(0x13, 5, on, confirm=lambda s: s.status_led is True)
+    assert not cam.led_off and client.status.status_led is True
+    assert cam.received == [(0x13, 5, off), (0x13, 5, on)]
+
+
+async def test_brightness_contrast_values_reach_camera(cam: FakeCam) -> None:
+    client = _client(cam)
+    await client.async_send_setting(6, 80, assume=CameraStatus(brightness=80))
+    await client.async_send_setting(7, 20, assume=CameraStatus(contrast=20))
+    assert (cam.brightness, cam.contrast) == (80, 20)
+    assert (client.status.brightness, client.status.contrast) == (80, 20)  # optimistic after the ack
+    assert cam.received == [(6, 80, b""), (7, 20, b"")]
+
+
+async def test_flip_and_mirror_send_once_each(cam: FakeCam) -> None:
+    client = _client(cam)
+    await client.async_send_setting(8, 1)
+    await client.async_send_setting(8, 2)
+    assert (cam.flip_count, cam.mirror_count) == (1, 1)
+    assert cam.received == [(8, 1, b""), (8, 2, b"")]
+
+
+async def test_toggle_without_ack_is_never_resent(cam: FakeCam, fast_timing: None) -> None:
+    cam.cfg.no_ack = True
+    client = _client(cam)
+    with pytest.raises(client_mod.SettingNotAcknowledged):
+        await client.async_send_setting(8, 1)
+    await asyncio.sleep(0.2)
+    assert cam.flip_count == 1  # exactly one command: a resend would undo the flip
+
+
+async def test_idempotent_without_ack_is_resent_once(cam: FakeCam, fast_timing: None) -> None:
+    cam.cfg.no_ack = True
+    client = _client(cam)
+    with pytest.raises(client_mod.SettingNotAcknowledged):
+        await client.async_send_setting(6, 40)
+    await asyncio.sleep(0.2)
+    assert cam.received == [(6, 40, b""), (6, 40, b"")]
+
+
+async def test_ack_arrives_late_but_in_time(cam: FakeCam, fast_timing: None) -> None:
+    cam.cfg.ack_delay = 0.4  # after the resend point, before the end of the ack wait
+    client = _client(cam)
+    await client.async_send_setting(6, 40)
+    assert cam.received == [(6, 40, b""), (6, 40, b"")]  # resent once, then acknowledged
+    await asyncio.sleep(0.5)  # let the second, delayed ack of the camera drain
+
+
+async def test_no_push_falls_back_to_a_read(cam: FakeCam, fast_timing: None) -> None:
+    cam.cfg.no_push = True
+    client = _client(cam)
+    ok = await client.async_send_setting(0x13, 3, confirm=lambda s: s.night_vision is True)
+    assert ok  # the fallback read of 0x13 / 1 delivered the new state
+    assert (0x13, 1) in cam.status_requests
+
+
+async def test_confirm_false_when_state_does_not_change(cam: FakeCam, fast_timing: None) -> None:
+    cam.cfg.no_push = True
+    client = _client(cam)
+    ok = await client.async_send_setting(0x13, 3, confirm=lambda s: s.night_vision is False)
+    assert not ok
+
+
+async def test_write_closes_session_it_opened(cam: FakeCam) -> None:
+    client = _client(cam)
+    await client.async_send_setting(6, 50)
+    await asyncio.sleep(0.1)
+    assert not client.connected and cam.logouts == 2 and cam.logins == 1
+
+
+async def test_write_keeps_session_while_streaming(cam: FakeCam) -> None:
+    client = _client(cam)
+    await client.async_get_frame(timeout=3)
+    logins = cam.logins
+    await client.async_send_setting(6, 50)
+    assert client.connected and client.streaming and cam.logins == logins  # same session, stream untouched
+    await client.async_close()
+
+
+async def test_write_during_status_poll_shares_one_session(status_cam: FakeCam) -> None:
+    client = _client(status_cam)
+    poll = asyncio.create_task(client.async_read_status(wait=2))
+    while not client.connected:
+        await asyncio.sleep(0.01)
+    await client.async_send_setting(6, 60)
+    await poll
+    assert status_cam.logins == 1  # one session, one login
+    assert status_cam.brightness == 60
+    await client.async_close()
+
+
+async def test_poll_reads_settings_and_stream_params(status_cam: FakeCam) -> None:
+    status_cam.ir = True
+    status_cam.led_off = True
+    status_cam.brightness, status_cam.contrast = 33, 66
+    client = _client(status_cam)
+    status = await client.async_read_status(wait=2)
+    assert (status.night_vision, status.status_led) == (True, False)
+    assert (status.brightness, status.contrast) == (33, 66)
+    assert status_cam.live_masks[0] == 0  # the mask-0 live request asked for the parameters
+
+
+async def test_poll_while_streaming_sends_no_mask_zero(status_cam: FakeCam) -> None:
+    client = _client(status_cam)
+    await client.async_get_frame(timeout=3)
+    masks = list(status_cam.live_masks)
+    await client.async_read_status(wait=2)
+    assert status_cam.live_masks == masks  # a mask-0 request would have stopped the stream
+    assert client.streaming
+    await client.async_close()
+
+
+async def test_stream_params_all_subs_are_stored(cam: FakeCam) -> None:
+    client = _client(cam)
+    session = await client._async_session()  # a session without a stream
+    for sub in (8, 9, 0xA, 0xB):
+        client.stream_params = None
+        session._on_control(2, build_control(1, 0, sub, stream_params(10 + sub, 20)))
+        assert client.stream_params is not None and client.status.brightness == 10 + sub
+    await client.async_close()
+
+
+async def test_forbidden_setting_never_reaches_the_camera(cam: FakeCam) -> None:
+    client = _client(cam)
+    for cls, sub in [(0x22, 5), (6, 101), (0x40, 1)]:
+        with pytest.raises(ValueError):
+            await client.async_send_setting(cls, sub)
+    assert cam.logins == 0  # refused before any session was opened
+    assert cam.forbidden == [] and cam.received == []
+
+
+async def test_writes_are_logged_as_tx(cam: FakeCam) -> None:
+    client = _client(cam)
+    await client.async_send_setting(6, 10)
+    tx = [e for e in client.control_log if e.direction == "tx"]
+    assert [(e.record.cls, e.record.sub) for e in tx] == [(6, 10)]

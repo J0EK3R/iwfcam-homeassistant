@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partial
@@ -14,7 +15,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
@@ -23,6 +24,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.iwfcam.const import CONF_FIRMWARE, CONF_HW_VERSION, CONF_MAC, CONF_UID, DOMAIN
 from custom_components.iwfcam.diagnostics import async_get_config_entry_diagnostics
 from custom_components.iwfcam.protocol import CameraInfo, IWFCamClient
+from custom_components.iwfcam.protocol import client as client_mod
 from custom_components.iwfcam.protocol.info import async_query_device_info
 
 from .fakecam import FAKE_JPEG, FakeCam, FakeCamConfig
@@ -442,3 +444,242 @@ async def test_flow_with_host_name_titles_entry(hass: HomeAssistant) -> None:
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "iWFCam camera1"  # first label, tells several cameras apart
     assert result["data"][CONF_HOST] == "camera1.local"
+
+
+# ------------------------------------------------------------ control entities
+
+CONTROL_IDS = {
+    "switch.iwfcam_bh1_fake_0001_night_vision",
+    "switch.iwfcam_bh1_fake_0001_status_led",
+    "button.iwfcam_bh1_fake_0001_flip_vertical",
+    "button.iwfcam_bh1_fake_0001_mirror_horizontal",
+    "number.iwfcam_bh1_fake_0001_brightness",
+    "number.iwfcam_bh1_fake_0001_contrast",
+}
+
+
+async def _call(hass: HomeAssistant, domain: str, service: str, entity_id: str, **data) -> None:
+    """Call an entity service and wait until the state machine is up to date."""
+    await hass.services.async_call(domain, service, {"entity_id": entity_id, **data}, blocking=True)
+    await hass.async_block_till_done()
+
+
+async def test_control_entities_exist(hass: HomeAssistant) -> None:
+    fake = FakeCam(FakeCamConfig(push_period=0.1))
+    await fake.start()
+    entry = _entry()
+    try:
+        with _patched({"BH1-FAKE-0001": fake}):
+            await _setup(hass, entry)
+            ent_reg = er.async_get(hass)
+            dev_reg = dr.async_get(hass)
+            device = dev_reg.async_get_device(identifiers={(DOMAIN, "BH1-FAKE-0001")})
+            for entity_id in CONTROL_IDS:
+                reg = ent_reg.async_get(entity_id)
+                assert reg is not None and reg.device_id == device.id, entity_id
+            unique_ids = {ent_reg.async_get(e).unique_id for e in CONTROL_IDS}
+            assert len(unique_ids) == 6
+            # The initial poll read the camera's values; nothing was written.
+            assert hass.states.get("switch.iwfcam_bh1_fake_0001_night_vision").state == "off"
+            assert hass.states.get("switch.iwfcam_bh1_fake_0001_status_led").state == "on"
+            assert hass.states.get("number.iwfcam_bh1_fake_0001_brightness").state == "50"
+            assert hass.states.get("number.iwfcam_bh1_fake_0001_contrast").state == "50"
+            assert fake.received == []
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()
+
+
+async def test_switches_follow_the_pushed_state(hass: HomeAssistant) -> None:
+    fake = FakeCam(FakeCamConfig(push_period=0.1))
+    await fake.start()
+    entry = _entry()
+    night, led = "switch.iwfcam_bh1_fake_0001_night_vision", "switch.iwfcam_bh1_fake_0001_status_led"
+    try:
+        with _patched({"BH1-FAKE-0001": fake}):
+            await _setup(hass, entry)
+            await _call(hass, "switch", "turn_on", night)
+            assert hass.states.get(night).state == "on" and fake.ir
+            await _call(hass, "switch", "turn_off", led)  # LEDs off
+            assert hass.states.get(led).state == "off" and fake.led_off
+            await _call(hass, "switch", "turn_on", led)
+            assert hass.states.get(led).state == "on" and not fake.led_off
+            await _call(hass, "switch", "turn_off", night)
+            assert hass.states.get(night).state == "off" and not fake.ir
+            assert [(c, s) for c, s, _ in fake.received] == [(0x13, 3), (0x13, 5), (0x13, 5), (0x13, 4)]
+            assert fake.forbidden == []
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()
+
+
+async def test_failing_write_keeps_state_and_raises(hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(client_mod, "ACK_WAIT", 0.5)
+    monkeypatch.setattr(client_mod, "RESEND_AFTER", 0.25)
+    monkeypatch.setattr(client_mod, "CONFIRM_WAIT", 0.3)
+    monkeypatch.setattr(client_mod, "CONFIRM_READ_WAIT", 0.3)
+    fake = FakeCam(FakeCamConfig(push_period=0.1))
+    await fake.start()
+    entry = _entry()
+    night = "switch.iwfcam_bh1_fake_0001_night_vision"
+    try:
+        with _patched({"BH1-FAKE-0001": fake}):
+            await _setup(hass, entry)
+            fake.cfg.no_ack = True  # the camera ignores the command
+            with pytest.raises(HomeAssistantError):
+                await _call(hass, "switch", "turn_on", night)
+            assert hass.states.get(night).state == "off"  # unchanged
+            fake.cfg.no_ack = False
+            fake.cfg.no_push = True  # acknowledged, but the state never changes: the model ignores it
+            fake.ir = False
+            real_apply = fake._on_setting
+
+            def ignore_ir(proto, rec, addr) -> None:
+                real_apply(proto, rec, addr)
+                fake.ir = False  # the camera does not really switch
+
+            fake._on_setting = ignore_ir
+            with pytest.raises(HomeAssistantError):
+                await _call(hass, "switch", "turn_on", night)
+            assert hass.states.get(night).state == "off"
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()
+
+
+async def test_buttons_send_one_toggle_each(hass: HomeAssistant) -> None:
+    fake = FakeCam(FakeCamConfig(push_period=0.1))
+    await fake.start()
+    entry = _entry()
+    try:
+        with _patched({"BH1-FAKE-0001": fake}):
+            await _setup(hass, entry)
+            await _call(hass, "button", "press", "button.iwfcam_bh1_fake_0001_flip_vertical")
+            assert (fake.flip_count, fake.mirror_count) == (1, 0)
+            await _call(hass, "button", "press", "button.iwfcam_bh1_fake_0001_mirror_horizontal")
+            assert (fake.flip_count, fake.mirror_count) == (1, 1)
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()
+
+
+async def test_button_without_ack_raises_and_is_not_resent(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(client_mod, "ACK_WAIT", 0.5)
+    monkeypatch.setattr(client_mod, "RESEND_AFTER", 0.25)
+    fake = FakeCam(FakeCamConfig(push_period=0.1))
+    await fake.start()
+    entry = _entry()
+    try:
+        with _patched({"BH1-FAKE-0001": fake}):
+            await _setup(hass, entry)
+            fake.cfg.no_ack = True
+            with pytest.raises(HomeAssistantError):
+                await _call(hass, "button", "press", "button.iwfcam_bh1_fake_0001_flip_vertical")
+            assert fake.flip_count == 1  # never resent
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()
+
+
+async def test_number_is_optimistic_and_next_poll_corrects(hass: HomeAssistant) -> None:
+    fake = FakeCam(FakeCamConfig(push_period=0.1))
+    await fake.start()
+    entry = _entry()
+    bright = "number.iwfcam_bh1_fake_0001_brightness"
+    contrast = "number.iwfcam_bh1_fake_0001_contrast"
+    try:
+        with _patched({"BH1-FAKE-0001": fake}):
+            await _setup(hass, entry)
+            await _call(hass, "number", "set_value", bright, value=80)
+            await _call(hass, "number", "set_value", contrast, value=0)
+            assert (fake.brightness, fake.contrast) == (80, 0)
+            assert hass.states.get(bright).state == "80"  # optimistic after the ack
+            assert hass.states.get(contrast).state == "0"
+            # Changed behind our back (camera app): the next poll shows the real value.
+            fake.brightness = 35
+            await entry.runtime_data.status_coordinator.async_refresh()
+            await hass.async_block_till_done()
+            assert hass.states.get(bright).state == "35"
+            assert hass.states.get(contrast).state == "0"
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()
+
+
+async def test_number_latest_value_wins(hass: HomeAssistant) -> None:
+    fake = FakeCam(FakeCamConfig(push_period=0.1, ack_delay=0.1))
+    await fake.start()
+    entry = _entry()
+    bright = "number.iwfcam_bh1_fake_0001_brightness"
+    try:
+        with _patched({"BH1-FAKE-0001": fake}):
+            await _setup(hass, entry)
+            # A slider drag: many values arrive while the first command is on its way.
+            calls = [
+                hass.services.async_call("number", "set_value", {"entity_id": bright, "value": v}, blocking=True)
+                for v in (10, 20, 30, 40, 50, 60)
+            ]
+            await asyncio.gather(*calls)
+            await hass.async_block_till_done()
+            values = [sub for cls, sub, _ in fake.received if cls == 6]
+            assert values[0] == 10 and values[-1] == 60
+            assert len(values) < 6  # intermediate values were dropped
+            assert fake.brightness == 60 and hass.states.get(bright).state == "60"
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()
+
+
+async def test_control_entities_unavailable_when_offline(hass: HomeAssistant) -> None:
+    entry = _entry()
+    with _patched({"BH1-FAKE-0001": None}):
+        await _setup(hass, entry)
+        for entity_id in CONTROL_IDS:
+            assert hass.states.get(entity_id).state == "unavailable", entity_id
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_two_cameras_have_independent_controls(hass: HomeAssistant) -> None:
+    fake1 = FakeCam(FakeCamConfig(uid="BH1-FAKE-0001", push_period=0.1))
+    fake2 = FakeCam(FakeCamConfig(uid="BH1-FAKE-0002", push_period=0.1))
+    await fake1.start()
+    await fake2.start()
+    entry1, entry2 = _entry("BH1-FAKE-0001"), _entry("BH1-FAKE-0002")
+    try:
+        with _patched({"BH1-FAKE-0001": fake1, "BH1-FAKE-0002": fake2}):
+            await _setup(hass, entry1)
+            await _setup(hass, entry2)
+            await _call(hass, "switch", "turn_on", "switch.iwfcam_bh1_fake_0001_night_vision")
+            await _call(hass, "number", "set_value", "number.iwfcam_bh1_fake_0002_contrast", value=70)
+            assert fake1.ir and not fake2.ir
+            assert fake2.contrast == 70 and fake1.contrast == 50
+            assert hass.states.get("switch.iwfcam_bh1_fake_0002_night_vision").state == "off"
+            assert hass.states.get("number.iwfcam_bh1_fake_0001_contrast").state == "50"
+            assert await hass.config_entries.async_unload(entry1.entry_id)
+            assert await hass.config_entries.async_unload(entry2.entry_id)
+    finally:
+        await fake1.stop()
+        await fake2.stop()
+
+
+async def test_raw_service_never_delivers_sleep_to_the_fake(hass: HomeAssistant) -> None:
+    """Raw service and entities share the guard: 0x22 / 5 never leaves the integration."""
+    fake = FakeCam(FakeCamConfig(push_period=0.1))
+    await fake.start()
+    entry = _entry()
+    try:
+        with _patched({"BH1-FAKE-0001": fake}):
+            await _setup(hass, entry)
+            with pytest.raises(ServiceValidationError):
+                await hass.services.async_call(
+                    DOMAIN,
+                    "send_raw_command",
+                    {"config_entry_id": entry.entry_id, "command_class": 0x22, "sub_command": 5},
+                    blocking=True,
+                )
+            assert fake.forbidden == []
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()

@@ -5,9 +5,15 @@ fragmented like the real camera (1032-byte chunks, 5-byte trailer) and records
 what the client sent. Modelled on ``internal/fakecam`` of the Go bridge.
 
 It also plays the status records of a real camera: after the time sync it pushes
-device info, Wi-Fi list and battery, then the battery push repeats; the three
-status reads are answered with type 1 records. All values are made up
-(documentation addresses, ``TestNet-*`` network names).
+device info, Wi-Fi list and battery, then the battery push repeats; the status
+reads are answered with type 1 records.
+
+It also models the settings of the camera: night vision, status LED, flip and
+mirror counters, brightness and contrast. A settings command is acknowledged
+with an empty type 2 record of its class (sub 0) and, for class 0x13, followed
+by a pushed settings record (0x13 / 1). A live request is answered with the
+stream parameters (0x0 / 8|mask). All values are made up (documentation
+addresses, ``TestNet-*`` network names).
 """
 
 from __future__ import annotations
@@ -92,6 +98,22 @@ def device_info_record(hardware: tuple[int, ...] = (1, 2, 0, 0), firmware: tuple
     return bytes(payload)
 
 
+def settings_record(ir: bool = False, led_off: bool = False) -> bytes:
+    """Payload of the class 0x13 / sub 1 settings record (40 bytes)."""
+    payload = bytearray(40)
+    struct.pack_into("<HHI", payload, 0x08, int(ir), int(ir), 0x09 | (0x10 if led_off else 0))
+    return bytes(payload)
+
+
+def stream_params(brightness: int = 50, contrast: int = 50) -> bytes:
+    """Payload of the class 0 / sub 8..0xb stream parameters (84 bytes)."""
+    payload = bytearray(84)
+    struct.pack_into("<IIII", payload, 0x10, 640, 480, 20, brightness)
+    struct.pack_into("<I", payload, 0x20, contrast)
+    payload[0x3C:0x40] = b"MJPG"
+    return bytes(payload)
+
+
 # A tiny but structurally valid JPEG (SOI ... EOI); the client only checks markers.
 FAKE_JPEG = b"\xff\xd8" + b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" + bytes(
     range(256)
@@ -117,6 +139,15 @@ class FakeCamConfig:
     # so tests that count control records stay exact. The real camera uses ~2 s.
     push_period: float = 0.0
     sessions_full: bool = False  # answer every login with "no free session slot"
+    # Settings behaviour switches.
+    no_ack: bool = False  # never acknowledge a settings command
+    no_push: bool = False  # do not push the settings record after a 0x13 command
+    ack_delay: float = 0.0  # seconds between receiving a settings command and its ack
+    # Initial settings state of the camera.
+    ir: bool = False
+    led_off: bool = False
+    brightness: int = 50
+    contrast: int = 50
 
 
 class _Proto(asyncio.DatagramProtocol):
@@ -154,6 +185,14 @@ class FakeCam:
         self.raw_commands: list[tuple[int, int, bytes]] = []
         self.logouts = 0
         self.status_requests: list[tuple[int, int]] = []  # status reads received
+        self.received: list[tuple[int, int, bytes]] = []  # settings commands received
+        self.forbidden: list[tuple[int, int]] = []  # commands that must never arrive
+        self.ir = self.cfg.ir
+        self.led_off = self.cfg.led_off
+        self.brightness = self.cfg.brightness
+        self.contrast = self.cfg.contrast
+        self.flip_count = 0
+        self.mirror_count = 0
         self._pusher: asyncio.Task | None = None
 
     async def start(self) -> None:
@@ -262,6 +301,13 @@ class FakeCam:
             if self.cfg.push_period > 0 and self._pusher is None:
                 self._pusher = asyncio.get_running_loop().create_task(self._push_status(proto))
             return
+        if (rec.cls, rec.sub) == (0x22, 5):
+            # Request sleep: the camera would vanish from the LAN. Never allowed.
+            self.forbidden.append((rec.cls, rec.sub))
+            raise AssertionError("the fake camera received 0x22 / 5 (request sleep)")
+        if self._is_setting(rec.cls, rec.sub):
+            self._on_setting(proto, rec, addr)
+            return
         if (rec.cls, rec.sub) in STATUS_READS:
             self.status_requests.append((rec.cls, rec.sub))
             # A payload given in cfg.replies overrides the generated status.
@@ -274,6 +320,9 @@ class FakeCam:
             mask = struct.unpack_from("<I", rec.payload, 4)[0]
             self.live_masks.append(mask)
             self.live_mask = mask
+            # Like the real camera: every live request is answered with the stream parameters.
+            params = self._status_payload(CLASS_LIVE, 8)
+            self._send_control(proto, CLASS_LIVE, 8 | mask, params, RECORD_CONTROL_RESPONSE)
             if mask and self._streamer is None:
                 self._streamer = asyncio.get_running_loop().create_task(self._stream(proto))
             elif not mask and self._streamer is not None:
@@ -294,13 +343,53 @@ class FakeCam:
             return wifi_record()
         if (cls, sub) == (0x1A, 0):
             return device_info_record()
+        if (cls, sub) == (0x13, 1):
+            return settings_record(self.ir, self.led_off)
+        if cls == CLASS_LIVE:
+            return stream_params(self.brightness, self.contrast)
         return battery_push(self.cfg.percent, self.cfg.charging, self.cfg.millivolt)
 
-    def _send_control(self, proto, cls: int, sub: int, payload: bytes) -> None:
-        """Send a type 1 control record to the logged-in client."""
+    def _send_control(
+        self, proto, cls: int, sub: int, payload: bytes, rec_type: int = RECORD_CONTROL
+    ) -> None:
+        """Send a control record (type 1 by default, type 2 for answers) to the logged-in client."""
         body = build_control(0, cls, sub, payload)[8:]
         if self.client is not None:
-            proto.transport.sendto(build_record(RECORD_CONTROL, body), self.client)
+            proto.transport.sendto(build_record(rec_type, body), self.client)
+
+    @staticmethod
+    def _is_setting(cls: int, sub: int) -> bool:
+        """True for the settings commands the fake models (not the 0x13 / 1 read)."""
+        return (cls == 0x13 and sub in (3, 4, 5)) or (cls == 8 and sub in (1, 2)) or (
+            cls in (6, 7) and 0 <= sub <= 100
+        )
+
+    def _on_setting(self, proto, rec, addr) -> None:
+        """Apply a settings command, acknowledge it and push the settings record."""
+        self.received.append((rec.cls, rec.sub, rec.payload))
+        if rec.cls == 0x13 and rec.sub in (3, 4):
+            self.ir = rec.sub == 3
+        elif rec.cls == 0x13:
+            self.led_off = rec.payload[2] == 1
+        elif rec.cls == 8:
+            if rec.sub == 1:
+                self.flip_count += 1
+            else:
+                self.mirror_count += 1
+        elif rec.cls == 6:
+            self.brightness = rec.sub
+        else:
+            self.contrast = rec.sub
+        if self.cfg.no_ack:
+            return
+        loop = asyncio.get_running_loop()
+        loop.call_later(self.cfg.ack_delay, self._ack_setting, proto, rec.cls)
+
+    def _ack_setting(self, proto, cls: int) -> None:
+        """Send the empty type 2 acknowledgement (sub 0) and the pushed settings record."""
+        self._send_control(proto, cls, 0, b"", RECORD_CONTROL_RESPONSE)
+        if cls == 0x13 and not self.cfg.no_push:
+            self._send_control(proto, 0x13, 1, settings_record(self.ir, self.led_off))
 
     async def _push_status(self, proto) -> None:
         """Push device info, Wi-Fi list and battery after login, then the battery repeatedly."""

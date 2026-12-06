@@ -60,6 +60,12 @@
     "button": {
       "sync_time": {
         "name": "Sync time"
+      },
+      "flip_vertical": {
+        "name": "Flip vertical"
+      },
+      "mirror_horizontal": {
+        "name": "Mirror horizontal"
       }
     },
     "sensor": {
@@ -94,6 +100,22 @@
       "sleep_mode": {
         "name": "Sleep mode"
       }
+    },
+    "switch": {
+      "night_vision": {
+        "name": "Night vision"
+      },
+      "status_led": {
+        "name": "Status LED"
+      }
+    },
+    "number": {
+      "brightness": {
+        "name": "Brightness"
+      },
+      "contrast": {
+        "name": "Contrast"
+      }
     }
   },
   "exceptions": {
@@ -105,12 +127,21 @@
     },
     "blocked_command": {
       "message": "This command puts the camera to sleep. It would no longer be reachable over the network, so it is blocked."
+    },
+    "setting_failed": {
+      "message": "The camera setting could not be changed: {error}"
+    },
+    "setting_not_acknowledged": {
+      "message": "The camera did not acknowledge the command. Its state is unknown."
+    },
+    "setting_not_confirmed": {
+      "message": "The camera acknowledged the command but did not report the new state."
     }
   },
   "issues": {
     "sleep_mode_enabled": {
       "title": "Sleep mode is enabled on {name}",
-      "description": "The camera {name} has sleep mode enabled. After its idle time it goes to sleep, then it no longer answers or streams over the local network and cannot be woken from Home Assistant. Disable sleep mode in the camera app. This integration never changes camera settings itself; this notice disappears when the camera reports sleep mode as off."
+      "description": "The camera {name} has sleep mode enabled. After its idle time it goes to sleep, then it no longer answers or streams over the local network and cannot be woken from Home Assistant. Disable sleep mode in the camera app. This integration does not change the sleep mode itself; this notice disappears when the camera reports sleep mode as off."
     }
   },
   "services": {

@@ -6,11 +6,12 @@ https://github.com/J0EK3R/iwfcam-bridge (``internal/protocol``). No vendor
 server is ever contacted.
 """
 
-from .client import ClientStats, IWFCamClient, LoggedControl
+from .client import ClientStats, IWFCamClient, LoggedControl, SettingNotAcknowledged
 from .control import ControlRecord
 from .login import AuthError, LoginError, LoginTimeoutError, SessionsFullError
 from .password import MAX_PASSWORD_LEN, PasswordTooLongError
 from .search import CameraInfo, CameraNotFoundError, async_search, resolve_host
+from .settings import SettingCommand, build_setting_command
 from .status import (
     STATUS_READS,
     CameraStatus,
@@ -33,7 +34,10 @@ __all__ = [
     "PasswordTooLongError",
     "SessionsFullError",
     "STATUS_READS",
+    "SettingCommand",
+    "SettingNotAcknowledged",
     "async_search",
+    "build_setting_command",
     "build_status_request",
     "is_blocked_command",
     "resolve_host",

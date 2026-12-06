@@ -22,7 +22,13 @@ diagnostics download, which is the main tool for decoding the app's commands.
 The battery push (every ~2 s) and the payload of the Wi-Fi record (it lists
 neighbouring WLAN names) are kept out of that log.
 
-Status values (battery, sleep mode, Wi-Fi signal, versions) are merged into
+Writes are limited to the allow-listed settings commands of
+:mod:`.settings` (:meth:`IWFCamClient.async_send_setting`); the raw command
+method stays available for decoding work, with class 0x22 / sub 5 (request
+sleep) blocked everywhere.
+
+Status values (battery, sleep mode, Wi-Fi signal, versions, night vision,
+status LED, brightness, contrast) are merged into
 :attr:`IWFCamClient.status` whenever a status record arrives, pushed or
 requested. :meth:`IWFCamClient.async_read_status` requests them with a short
 session that is closed again right away unless somebody else needs it.
@@ -42,7 +48,6 @@ from .control import (
     CLASS_HEARTBEAT,
     CLASS_LIVE,
     LIVE_VIDEO,
-    SUB_STREAM_PARAMS,
     ControlRecord,
     build_control,
     build_heartbeat,
@@ -77,6 +82,13 @@ from .packet import (
 )
 from .password import DEFAULT_CAMERA_PASSWORD, MAX_PASSWORD_LEN, PasswordTooLongError, password_field
 from .search import CameraInfo, CameraNotFoundError, async_search, resolve_host
+from .settings import (
+    CLASS_SETTINGS,
+    SUB_SETTINGS_READ,
+    build_setting_command,
+    is_stream_params,
+    is_toggle_command,
+)
 from .status import (
     CLASS_BATTERY,
     CLASS_DEVICE_INFO,
@@ -113,7 +125,21 @@ FRESH_FRAME_AGE = 1.0
 STATUS_WAIT = 4.0
 
 # Answers a status poll waits for (besides one battery push on the session).
-_STATUS_AWAITED = ((CLASS_POWER, SUB_POWER_READ), (CLASS_WIFI, SUB_WIFI))
+_STATUS_AWAITED = ((CLASS_POWER, SUB_POWER_READ), (CLASS_WIFI, SUB_WIFI), (CLASS_SETTINGS, SUB_SETTINGS_READ))
+
+# The answer to a live request with mask 0 carries the stream parameters (sub 8).
+_STREAM_PARAMS_IDLE = (CLASS_LIVE, 0x08)
+
+# Timing of a settings write (seconds).
+ACK_WAIT = 2.0  # how long to wait for the acknowledgement
+RESEND_AFTER = 1.0  # an idempotent command is sent a second time after this long
+CONFIRM_WAIT = 1.5  # how long to wait for the pushed settings record
+CONFIRM_READ_WAIT = 1.0  # how long to wait for the fallback read of the settings record
+_POLL_STEP = 0.02  # resolution of the wait loops
+
+
+class SettingNotAcknowledged(ConnectionError):
+    """The camera did not acknowledge a settings command; its state is unknown."""
 
 
 @dataclass(slots=True)
@@ -271,7 +297,7 @@ class _Session:
             for c in self.collectors:
                 c.append(rec)
             return
-        if rec.cls == CLASS_LIVE and rec.sub == SUB_STREAM_PARAMS:
+        if is_stream_params(rec.cls, rec.sub):
             self.client.stream_params = rec.payload
         # The Wi-Fi record lists neighbouring WLAN names: log its size only.
         private = (rec.cls, rec.sub) == (CLASS_WIFI, SUB_WIFI) and not self.client.log_private
@@ -378,7 +404,7 @@ class IWFCamClient:
         self.idle_timeout = idle_timeout
         self.camera_info: CameraInfo | None = None
         self.accepted_password: str | None = None  # candidate the camera accepted
-        self.stream_params: bytes | None = None  # payload of class 0 / sub 0x0b
+        self.stream_params: bytes | None = None  # payload of class 0 / sub 8..0xb
         self.control_log: deque[LoggedControl] = deque(maxlen=control_log_size)
         self.stats = ClientStats()
         self.dropped_base = 0  # dropped frames of finished sessions
@@ -387,6 +413,7 @@ class IWFCamClient:
         self.frame_size: tuple[int, int] | None = None
         self._session: _Session | None = None
         self._lock = asyncio.Lock()  # serialises opening sessions
+        self._write_lock = asyncio.Lock()  # serialises settings writes (acks must not mix)
         self._frame_waiters: list[asyncio.Future] = []
         self._listeners: list[Callable[[], None]] = []
         self._status_listeners: list[Callable[[], None]] = []
@@ -431,7 +458,12 @@ class IWFCamClient:
         except ShortPacketError as err:
             _LOGGER.debug("ignoring truncated status record 0x%x/%d: %s", rec.cls, rec.sub, err)
             return
-        if update is None or not self.status.merge(update):
+        if update is not None:
+            self._merge_status(update)
+
+    def _merge_status(self, update: CameraStatus) -> None:
+        """Merge ``update`` into :attr:`status`; tell the listeners when it changed."""
+        if not self.status.merge(update):
             return
         for callback in list(self._status_listeners):
             try:
@@ -666,24 +698,43 @@ class IWFCamClient:
         try:
             for cls, sub in self._status_requests():
                 session.send(build_status_request(session.id, cls, sub))
-            await self._wait_for_status(session, collected, wait)
+            # No await between the check and the send: a live request with mask 0
+            # would stop a stream that started in the meantime.
+            awaited = list(_STATUS_AWAITED)
+            if session.live_mask == 0:
+                session.send(build_live(session.id, 0))  # answered with the stream parameters
+                awaited.append(_STREAM_PARAMS_IDLE)
+            await self._wait_for_status(session, collected, wait, awaited)
         finally:
             if collected in session.collectors:
                 session.collectors.remove(collected)
-            if opened_here and not session.live_mask and session.last_demand == demand_mark:
-                await self.async_close()  # nobody else needs it: free the slot
+            await self._release_if_unused(session, opened_here, demand_mark)
         return self.status
 
+    async def _release_if_unused(self, session: _Session, opened_here: bool, demand_mark: float) -> None:
+        """Close a session this call opened, unless somebody else needs it now.
+
+        Somebody else = a stream is running or another user took the session
+        (its ``last_demand`` moved on since ``demand_mark``).
+        """
+        if opened_here and not session.live_mask and session.last_demand == demand_mark:
+            await self.async_close()  # nobody else needs it: free the slot
+
     def _status_requests(self) -> list[tuple[int, int]]:
-        """Reads of one poll: power and Wi-Fi always, device info until known."""
-        requests = [(CLASS_POWER, SUB_POWER_READ), (CLASS_WIFI, SUB_WIFI)]
+        """Reads of one poll: power, Wi-Fi and settings always, device info until known."""
+        requests = [(CLASS_POWER, SUB_POWER_READ), (CLASS_WIFI, SUB_WIFI), (CLASS_SETTINGS, SUB_SETTINGS_READ)]
         if self.status.hardware is None or self.status.firmware is None:
             requests.append((CLASS_DEVICE_INFO, SUB_DEVICE_INFO))
         return requests
 
     @staticmethod
-    async def _wait_for_status(session: _Session, collected: list[ControlRecord], timeout: float) -> None:
-        """Wait for the power and Wi-Fi answers and a battery push, at most ``timeout`` s.
+    async def _wait_for_status(
+        session: _Session,
+        collected: list[ControlRecord],
+        timeout: float,
+        awaited: list[tuple[int, int]],
+    ) -> None:
+        """Wait for the ``awaited`` answers and a battery push, at most ``timeout`` s.
 
         A battery push that arrived before the poll registered its collector
         counts too (it is already merged into the status).
@@ -691,7 +742,7 @@ class IWFCamClient:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             seen = {(r.cls, r.sub) for r in collected}
-            if session.battery_seen and all(a in seen for a in _STATUS_AWAITED):
+            if session.battery_seen and all(a in seen for a in awaited):
                 return
             await asyncio.sleep(0.05)
 
@@ -723,6 +774,94 @@ class IWFCamClient:
         if cls != CLASS_HEARTBEAT:
             collected = [r for r in collected if r.cls != CLASS_HEARTBEAT]
         return collected
+
+    async def async_send_setting(
+        self,
+        cls: int,
+        sub: int,
+        payload: bytes = b"",
+        *,
+        toggle: bool = False,
+        confirm: Callable[[CameraStatus], bool] | None = None,
+        assume: CameraStatus | None = None,
+    ) -> bool:
+        """Send one allow-listed settings command (see :mod:`.settings`).
+
+        ``ValueError`` for a command outside the allow-list (checked before any
+        session is opened). Writes are serialised. The command is sent once;
+        when no acknowledgement (type 2 record of the same class) arrives within
+        :data:`ACK_WAIT`, an idempotent command is sent a second time after
+        :data:`RESEND_AFTER`. A toggle (flip / mirror, ``toggle`` or
+        :func:`is_toggle_command`) is **never** resent, as that would undo it.
+        Without acknowledgement :class:`SettingNotAcknowledged` is raised.
+
+        ``assume`` is merged into :attr:`status` once the command was
+        acknowledged (for values the camera does not report back at once).
+        ``confirm`` is a predicate on the status: the pushed settings record is
+        awaited for :data:`CONFIRM_WAIT`, then the record is read once. The
+        return value says whether the predicate holds (True without ``confirm``).
+        """
+        build_setting_command(0, cls, sub, payload)  # allow-list check, no session yet
+        if is_blocked_command(cls, sub):  # second guard, independent of the allow-list
+            raise ValueError(f"command 0x{cls:x} / 0x{sub:x} is blocked (puts the camera to sleep)")
+        toggle = toggle or is_toggle_command(cls, sub)
+        async with self._write_lock:
+            opened_here = not self.connected
+            session = await self._async_session()  # also refreshes last_demand
+            demand_mark = session.last_demand
+            collected: list[ControlRecord] = []
+            session.collectors.append(collected)
+            try:
+                raw = build_setting_command(session.id, cls, sub, payload)
+                self._log_control("tx", parse_control(RECORD_CONTROL, raw))
+                await self._send_and_wait_ack(session, collected, raw, cls, toggle)
+                if assume is not None:
+                    self._merge_status(assume)
+                return await self._confirm(session, confirm)
+            finally:
+                if collected in session.collectors:
+                    session.collectors.remove(collected)
+                await self._release_if_unused(session, opened_here, demand_mark)
+
+    async def _send_and_wait_ack(
+        self, session: _Session, collected: list[ControlRecord], raw: bytes, cls: int, toggle: bool
+    ) -> None:
+        """Send ``raw`` and wait for its acknowledgement; see :meth:`async_send_setting`."""
+
+        def acked() -> bool:
+            return any(r.type == RECORD_CONTROL_RESPONSE and r.cls == cls for r in collected)
+
+        session.send(raw)
+        first_wait = ACK_WAIT if toggle else RESEND_AFTER
+        if await self._wait_until(acked, first_wait):
+            return
+        if not toggle:
+            session.send(raw)  # idempotent: a lost datagram is retried once
+            if await self._wait_until(acked, ACK_WAIT - RESEND_AFTER):
+                return
+        raise SettingNotAcknowledged(
+            f"camera did not acknowledge command 0x{cls:x}; its state is unknown"
+        )
+
+    async def _confirm(self, session: _Session, confirm: Callable[[CameraStatus], bool] | None) -> bool:
+        """Wait for the status to satisfy ``confirm`` (push first, then one read)."""
+        if confirm is None:
+            return True
+        if await self._wait_until(lambda: confirm(self.status), CONFIRM_WAIT):
+            return True
+        session.send(build_status_request(session.id, CLASS_SETTINGS, SUB_SETTINGS_READ))
+        await self._wait_until(lambda: confirm(self.status), CONFIRM_READ_WAIT)
+        return confirm(self.status)
+
+    @staticmethod
+    async def _wait_until(condition: Callable[[], bool], timeout: float) -> bool:
+        """Poll ``condition`` until it holds or ``timeout`` seconds passed."""
+        deadline = time.monotonic() + timeout
+        while not condition():
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(_POLL_STEP)
+        return True
 
     def _log_control(self, direction: str, record: ControlRecord) -> None:
         """Append a control record to the diagnostics log.

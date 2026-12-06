@@ -60,6 +60,12 @@
     "button": {
       "sync_time": {
         "name": "Uhrzeit stellen"
+      },
+      "flip_vertical": {
+        "name": "Vertikal spiegeln"
+      },
+      "mirror_horizontal": {
+        "name": "Horizontal spiegeln"
       }
     },
     "sensor": {
@@ -94,6 +100,22 @@
       "sleep_mode": {
         "name": "Schlafmodus"
       }
+    },
+    "switch": {
+      "night_vision": {
+        "name": "Nachtsicht"
+      },
+      "status_led": {
+        "name": "Status-LED"
+      }
+    },
+    "number": {
+      "brightness": {
+        "name": "Helligkeit"
+      },
+      "contrast": {
+        "name": "Kontrast"
+      }
     }
   },
   "exceptions": {
@@ -105,12 +127,21 @@
     },
     "blocked_command": {
       "message": "Dieser Befehl versetzt die Kamera in den Schlafmodus. Sie wäre dann im Netz nicht mehr erreichbar, deshalb ist er gesperrt."
+    },
+    "setting_failed": {
+      "message": "Die Kameraeinstellung konnte nicht geändert werden: {error}"
+    },
+    "setting_not_acknowledged": {
+      "message": "Die Kamera hat den Befehl nicht bestätigt. Ihr Zustand ist unbekannt."
+    },
+    "setting_not_confirmed": {
+      "message": "Die Kamera hat den Befehl bestätigt, aber den neuen Zustand nicht gemeldet."
     }
   },
   "issues": {
     "sleep_mode_enabled": {
       "title": "Schlafmodus ist bei {name} aktiv",
-      "description": "Bei der Kamera {name} ist der Schlafmodus eingeschaltet. Nach der Ruhezeit schläft sie ein, antwortet dann nicht mehr und streamt nicht mehr im lokalen Netz und lässt sich von Home Assistant nicht aufwecken. Schalte den Schlafmodus in der Kamera-App aus. Diese Integration ändert nie Kameraeinstellungen selbst; der Hinweis verschwindet, sobald die Kamera den Schlafmodus als aus meldet."
+      "description": "Bei der Kamera {name} ist der Schlafmodus eingeschaltet. Nach der Ruhezeit schläft sie ein, antwortet dann nicht mehr und streamt nicht mehr im lokalen Netz und lässt sich von Home Assistant nicht aufwecken. Schalte den Schlafmodus in der Kamera-App aus. Diese Integration ändert den Schlafmodus nicht selbst; der Hinweis verschwindet, sobald die Kamera den Schlafmodus als aus meldet."
     }
   },
   "services": {

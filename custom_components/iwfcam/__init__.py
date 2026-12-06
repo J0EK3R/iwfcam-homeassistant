@@ -4,8 +4,10 @@ Talks to an iWFCam camera on the local network only (UDP "TEG" protocol, no
 cloud). The protocol implementation lives in the ``protocol`` sub package and is
 a port of https://github.com/J0EK3R/iwfcam-bridge.
 
-The integration itself only reads from the camera. The raw command service
-refuses the "request sleep" command (class 0x22 / sub 5).
+The integration reads freely and writes only the allow-listed settings commands
+(night vision, status LED, flip, mirror, brightness, contrast). The raw command
+service stays available; the "request sleep" command (class 0x22 / sub 5) is
+refused everywhere.
 """
 
 from __future__ import annotations
@@ -53,7 +55,9 @@ PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
     Platform.CAMERA,
+    Platform.NUMBER,
     Platform.SENSOR,
+    Platform.SWITCH,
 ]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)

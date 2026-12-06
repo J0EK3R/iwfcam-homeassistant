@@ -139,7 +139,7 @@ def test_status_never_holds_network_names() -> None:
 def test_build_status_request_allow_list() -> None:
     for cls, sub in STATUS_READS:
         assert build_status_request(1, cls, sub)  # accepted
-    assert STATUS_READS == ((0x22, 0), (0xE, 2), (0x1A, 0))
+    assert STATUS_READS == ((0x22, 0), (0xE, 2), (0x1A, 0), (0x13, 1))
     for cls, sub in [(0x22, 5), (0x22, 1), (0xE, 3), (0x15, 2), (0x22, 4)]:
         with pytest.raises(ValueError):
             build_status_request(1, cls, sub)

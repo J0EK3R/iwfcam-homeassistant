@@ -6,18 +6,22 @@ The camera reports its state in a few control records (see
 * class ``0xd`` / sub ``9``   - battery push, sent unprompted about every 2 s,
 * class ``0x22`` / sub ``0``  - power and sleep configuration (answer to a read),
 * class ``0xe`` / sub ``2``   - Wi-Fi status and scan list,
-* class ``0x1a`` / sub ``0``  - device information (versions).
+* class ``0x1a`` / sub ``0``  - device information (versions),
+* class ``0x13`` / sub ``1``  - settings record (night vision, status LED),
+* class ``0`` / sub ``8..0xb`` - stream parameters (brightness, contrast).
 
 All parsers are pure functions on the payload (little endian) and raise
 :class:`ShortPacketError` for a payload that is too short. They only read the
 numeric fields they need: the WLAN names inside the Wi-Fi record are never
 read, so they cannot leak into logs or diagnostics.
 
-Safety rule: the integration itself only ever *reads*. Requests for status go
-through :func:`build_status_request`, which accepts nothing outside
-:data:`STATUS_READS`. In particular class ``0x22`` / sub ``5`` (request sleep)
-is blocked everywhere (:func:`is_blocked_command`): a camera in sleep mode
-stops answering on the LAN and cannot be woken from here.
+Safety rule: the integration reads freely and writes only the allow-listed
+settings commands of :mod:`.settings`. Requests for status go through
+:func:`build_status_request`, which accepts nothing outside
+:data:`STATUS_READS`. The raw command service stays available, but class
+``0x22`` / sub ``5`` (request sleep) is blocked everywhere
+(:func:`is_blocked_command`): a camera in sleep mode stops answering on the LAN
+and cannot be woken from here.
 """
 
 from __future__ import annotations
@@ -28,6 +32,13 @@ from dataclasses import dataclass, fields
 
 from .control import build_control
 from .packet import ShortPacketError
+from .settings import (
+    CLASS_SETTINGS,
+    SUB_SETTINGS_READ,
+    is_stream_params,
+    parse_settings_record,
+    parse_stream_params,
+)
 
 # Class / sub pairs of the records handled here.
 CLASS_BATTERY = 0x0D
@@ -39,11 +50,12 @@ SUB_DEVICE_INFO = 0
 CLASS_POWER = 0x22
 SUB_POWER_READ = 0
 
-# The only requests the integration sends on its own (all of them reads).
+# The status requests the integration sends on its own (all of them reads).
 STATUS_READS: tuple[tuple[int, int], ...] = (
     (CLASS_POWER, SUB_POWER_READ),
     (CLASS_WIFI, SUB_WIFI),
     (CLASS_DEVICE_INFO, SUB_DEVICE_INFO),
+    (CLASS_SETTINGS, SUB_SETTINGS_READ),
 )
 
 # Commands that must never be sent, not even through the raw command service:
@@ -93,6 +105,10 @@ class CameraStatus:
     wifi_entries: int | None = None  # number of entries in the scan list
     hardware: str | None = None  # hardware version, dotted
     firmware: str | None = None  # firmware version, dotted
+    night_vision: bool | None = None  # IR LEDs on (settings record)
+    status_led: bool | None = None  # status LEDs lit (settings record)
+    brightness: int | None = None  # image brightness 0..100 (stream parameters)
+    contrast: int | None = None  # image contrast 0..100 (stream parameters)
 
     def merge(self, update: CameraStatus) -> bool:
         """Copy every known (not None) value of ``update`` over this status.
@@ -240,4 +256,10 @@ def decode_status_record(cls: int, sub: int, payload: bytes) -> CameraStatus | N
     if (cls, sub) == (CLASS_DEVICE_INFO, SUB_DEVICE_INFO):
         versions = parse_device_info(payload)
         return CameraStatus(hardware=versions.hardware, firmware=versions.firmware)
+    if (cls, sub) == (CLASS_SETTINGS, SUB_SETTINGS_READ):
+        settings = parse_settings_record(payload)
+        return CameraStatus(night_vision=settings.night_vision, status_led=settings.status_led)
+    if is_stream_params(cls, sub):
+        params = parse_stream_params(payload)
+        return CameraStatus(brightness=params.brightness, contrast=params.contrast)
     return None

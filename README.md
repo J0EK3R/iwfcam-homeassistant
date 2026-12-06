@@ -8,8 +8,9 @@ camera can stay blocked from the internet. The protocol is a Python port of
 [iwfcam-bridge](https://github.com/J0EK3R/iwfcam-bridge); no binary, no cloud account and no extra Python packages
 are needed.
 
-**Status: early.** Picture, availability, time sync and the read-only status values (battery, sleep mode, Wi-Fi
-signal, versions) work. The app's settings (IR light, password, ...) are not decoded yet; the integration contains the tools to decode them, see
+**Status: early.** Picture, availability, time sync, the status values (battery, sleep mode, Wi-Fi signal, versions)
+and the image controls (night vision, status LED, flip, mirror, brightness, contrast) work. Other settings (camera
+password, sleep mode, ...) are not decoded yet; the integration contains the tools to decode them, see
 [docs/reverse-engineering.md](docs/reverse-engineering.md).
 
 ## Features
@@ -22,8 +23,12 @@ signal, versions) work. The app's settings (IR light, password, ...) are not dec
 | Battery (sensor) | Battery level in percent. |
 | Charging (binary sensor) | Charging / external power. Confirmed by unplugging USB power on two cameras. The flag can lag by about 30 s, and the battery percentage is coarse: it still showed 100 % at about 4.14 V. |
 | Battery voltage (sensor) | In mV; diagnostic, disabled by default. |
-| Sleep mode (binary sensor) | Diagnostic: on when sleep mode is enabled in the camera. A repair issue (warning) asks you to switch it off in the camera app; the integration never changes camera settings itself. |
+| Sleep mode (binary sensor) | Diagnostic: on when sleep mode is enabled in the camera. A repair issue (warning) asks you to switch it off in the camera app; the integration does not change the sleep mode itself. |
 | Wi-Fi signal (sensor) | Signal quality of the connected network in percent; diagnostic. |
+| Night vision (switch) | Switches the IR LEDs and the IR cut filter (picture turns grey, the LEDs glow dark red). Shows the state the camera reports. "Off" is whatever the camera does when told to switch night vision off; whether that is forced day mode or automatic mode is not known. |
+| Status LED (switch) | The red status LEDs of the camera; configuration entity. Shows the state the camera reports. |
+| Flip vertical / Mirror horizontal (buttons) | Turn the picture upside down / left to right. The camera only offers a **toggle** and does not report the state, so these are buttons: each press sends exactly one command (never repeated), a second press restores the picture. |
+| Brightness / Contrast (numbers) | Sliders 0..100 (configuration entities). The camera only acknowledges a change; the value is read back with the status poll or at stream start, so the slider shows the value you set until the next poll corrects it (for example after a change in the camera app). |
 | Sync time (button) | Sets the camera clock to the Home Assistant time (also done at the start of every session). |
 | `iwfcam.send_raw_command` (service) | Sends any control command (class, sub command, hex payload) and returns the camera's answers. For decoding the app's commands. |
 | Diagnostics download | Contains the last 200 control records the camera sent (hex and text). |
@@ -35,8 +40,13 @@ session is reused and left open). While somebody watches the picture the camera'
 every 2 s. A camera with sleep mode on goes dark after its idle time and then stops answering, so all entities become
 unavailable; the sleep mode entity and the repair issue can only show up while the camera is awake.
 
-Planned, once decoded from captures: IR light / night vision, camera password, switching sleep mode (the current
-state is read-only today), flip/mirror, image settings, reboot.
+Controls only ever send the commands of a fixed allow-list (night vision, status LED, flip, mirror, brightness,
+contrast). The raw command service stays available for experiments; the "request sleep" command is blocked there too.
+A control action opens a short session when none is open and closes it right after; an open session (picture, status
+poll) is shared. Resolution is not offered: the camera ignores the command.
+
+Planned, once decoded from captures: camera password, switching sleep mode (the current state is read-only today),
+reboot.
 
 ## Installation
 

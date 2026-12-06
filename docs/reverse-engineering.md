@@ -68,7 +68,7 @@ sensor).
 | Function | Class / sub | Payload | Source |
 | --- | --- | --- | --- |
 | Live on/off | 0 / 1 | `u32 channel (0)`, `u32 mask` (bit 0 video, bit 1 audio, 0 = stop) | bridge |
-| Stream parameters (camera -> client) | 0 / 0x0b | 640x480, 20 fps, `MJPG`, audio 8000 Hz | bridge |
+| Stream parameters (camera -> client) | 0 / 8 .. 0xb (`8 \| live mask`) | 640x480, 20 fps, `MJPG`, audio 8000 Hz | bridge |
 | Heartbeat | 2 / 0 | `u32 0`, `u16 counter`, `u16 0` | bridge |
 | Time sync | 0x15 / 2 | eight u32: year, month, day, hour, minute, second, unix time, 0 | bridge |
 | Logout | 3 / 1 | none; sent twice before every new login and when the app leaves the camera (same session port afterwards, so no reboot) | app capture |
@@ -76,6 +76,7 @@ sensor).
 | Read power / sleep configuration | 0x22 / 0 | none; answer 88 bytes | probe output |
 | Read Wi-Fi status and scan list | 0xe / 2 | none; answer 12 + n x 36 bytes | probe output |
 | Read device / network information | 0x1a / 0 | none; answer 132 bytes | probe output |
+| Settings (write) | 0x13, 0x8, 0x6, 0x7 | see "Settings commands" | LAN test |
 | Request sleep (do not send) | 0x22 / 5 | camera stops answering on the LAN | - |
 | Set Wi-Fi (station mode) | 0xe / 3 | 130 bytes: SSID char[64], Wi-Fi password char[64], 2 more bytes; plain text | app capture |
 
@@ -94,7 +95,8 @@ General behaviour:
   `0xd/9`. The payloads equal the answers to explicit requests.
 - `0xd/9` repeats about every 2 s as long as the session is open.
 - **Never send `0x22` / sub `5`: it puts the camera to sleep, it then no longer answers on the LAN.** The integration
-  reads only `0x22/0`, `0xe/2` and `0x1a/0` and refuses `0x22/5` in the raw command service.
+  reads only `0x22/0`, `0xe/2`, `0x1a/0` and `0x13/1`, writes only the commands of "Settings commands" and refuses
+  `0x22/5` everywhere, also in the raw command service.
 
 ### 0xd / 9 - battery push (20 bytes)
 
@@ -178,3 +180,53 @@ Two captures of the app during setup (camera in access point mode, camera addres
   string that equals the factory password. Without any login. Useful for firmware/MAC sensors; a security weakness.
 - **The app sends the Wi-Fi password in plain text** (`0xe/3`) and the app itself registers with vendor servers
   (`0TEG`/`1TEG` to UDP 10101/10102 on several Alibaba cloud addresses). Do not publish raw captures.
+
+## Settings commands
+
+Tested over the LAN on two cameras (each command sent once, effect checked on the pictures of both cameras and on
+the answers). One send is enough on the LAN. Every command is acknowledged with an empty type 2 record of the
+request's class (sub 0).
+
+| Function | Class / sub | Payload | State |
+| --- | --- | --- | --- |
+| Night vision on / off | 0x13 / 3, 0x13 / 4 | none | settings record `0x13/1`, pushed after the command |
+| Status LED | 0x13 / 5 | 12 bytes `ff00 VV00 ff000000 00000000` | settings record `0x13/1`, pushed after the command |
+| Flip vertical (**toggle**) | 0x8 / 1 | none | not readable |
+| Mirror horizontal (**toggle**) | 0x8 / 2 | none | not readable |
+| Brightness | 0x6 / value (0..100) | none | stream parameters `0x0/8..0xb` |
+| Contrast | 0x7 / value (0..100) | none | stream parameters `0x0/8..0xb` |
+| Resolution | 0x4 / (width << 16 \| height), then 0xc / 1 | none | **no effect**: the picture stays 640x480 |
+
+- Status LED: `VV` = 1 switches the LEDs off, `VV` = 0 on (seen on the other camera's picture). The other bytes are
+  constant.
+- Night vision: the IR LEDs glow, the picture turns grey and the frame rate drops for a moment. Whether "off" means
+  forced day mode or automatic mode is not known.
+- Flip and mirror: the same command twice restores the picture. A camera may be mounted upside down; the state is not
+  readable, so the integration offers buttons.
+- The value of brightness and contrast is the sub command itself.
+
+### 0x13 / 1 - settings record (40 bytes)
+
+A plain read request (no payload) is answered with this record as type 1; it is also pushed after every `0x13`
+command and after the login. Used offsets only.
+
+| Offset | Size | Meaning | Confidence |
+| --- | --- | --- | --- |
+| 0x08 | u16 | IR LEDs: 0 = off, 1 = on | certain |
+| 0x0a | u16 | IR cut filter, follows the IR LEDs (0 / 1) | certain |
+| 0x0c | u32 | flag word: `0x09` = status LEDs on, bit 4 (`0x10`) set = status LEDs off | certain |
+
+### 0 / 8 .. 0xb - stream parameters (84 bytes)
+
+Answer to a live request; the sub command is `8 | mask`. A live request with mask 0 (no video, no audio) is answered
+with sub 8, so brightness and contrast can be read without starting a stream. **Never send mask 0 while a stream
+runs: it stops the stream.**
+
+| Offset | Size | Meaning | Confidence |
+| --- | --- | --- | --- |
+| 0x10 | u32 | width (640) | certain |
+| 0x14 | u32 | height (480) | certain |
+| 0x18 | u32 | frame rate (20) | likely |
+| 0x1c | u32 | brightness 0..100 | certain |
+| 0x20 | u32 | contrast 0..100 | certain |
+| 0x3c | char[4] | video codec `MJPG` | certain |
