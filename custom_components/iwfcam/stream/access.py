@@ -294,6 +294,9 @@ def _check_basic(value: str, policy: AccessPolicy) -> bool:
 def _check_digest(value: str, method: str, nonce: str, policy: AccessPolicy) -> bool:
     """Verify the parameters of an ``Authorization: Digest`` header (MD5, with or without ``qop=auth``)."""
     params = {m[1].lower(): m[2] or m[3] for m in _AUTH_PARAM_RE.finditer(value)}
+    # ``uri`` is only an input of the hash (the client signs the URL it requested) and ``nc`` / ``cnonce`` are
+    # not tracked: the nonce is per connection and the connection is closed on a ban, so replaying a captured
+    # response elsewhere does not work, and an own replay on the same connection only repeats the same request.
     uri, response = params.get("uri"), params.get("response")
     if uri is None or response is None or params.get("nonce") != nonce:
         return False

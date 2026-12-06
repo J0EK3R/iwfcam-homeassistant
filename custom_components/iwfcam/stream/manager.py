@@ -51,7 +51,7 @@ def new_token() -> str:
 
 def redact_url(url: str) -> str:
     """Hide the login and the secret path token of a stream URL (use it for every log line)."""
-    return re.sub(r"(rtsp://)(?:[^/@\s]*@)?([^/\s]+/)[^/?#\s]+", r"\1\2<token>", url)
+    return re.sub(r"(rtsp://)(?:[^/\s]*@)?([^/@\s]+/)[^/?#\s]+", r"\1\2<token>", url)
 
 
 async def async_acquire_server(hass: HomeAssistant) -> RtspServer:

@@ -165,3 +165,8 @@ async def test_token_never_in_logs_or_diagnostics(
 def test_redact_url() -> None:
     assert redact_url("ffmpeg:rtsp://127.0.0.1:1234/abcdef#video=h264") == "ffmpeg:rtsp://127.0.0.1:1234/<token>#video=h264"
     assert redact_url("no url") == "no url"
+
+
+def test_redact_url_hides_login_even_with_a_raw_at_sign() -> None:
+    assert redact_url("rtsp://user:p@ss@192.0.2.1:8560/abc123") == "rtsp://192.0.2.1:8560/<token>"
+    assert redact_url("rtsp://u:pw@192.0.2.1:8560/abc123") == "rtsp://192.0.2.1:8560/<token>"

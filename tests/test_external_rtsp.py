@@ -272,9 +272,9 @@ async def test_wrong_login_is_delayed(monkeypatch) -> None:
     server = _server()
     await _run(server)
     c = await _connect(server, AuthClient)
-    c.nonce = "x"
+    c.password = "wrong"  # the retry after the challenge uses the connection's own nonce: a real failure
     start = asyncio.get_running_loop().time()
-    await RtspClient.request(c, "DESCRIBE", c.url(PATH), Authorization="Digest username=\"a\", response=\"b\"")
+    assert (await c.request("DESCRIBE", c.url(PATH)))[0] == 401
     assert asyncio.get_running_loop().time() - start >= 0.3
     await server.async_stop()
 
@@ -320,3 +320,46 @@ async def test_bind_failure_raises_and_port_is_reusable_after_stop() -> None:
     await again.async_start()  # reuse_address: no TIME_WAIT problem after a reload
     assert again.port == port and again.url_for(PATH) == f"rtsp://127.0.0.1:{port}/{PATH}"
     await again.async_stop()
+
+
+# ------------------------------------------------------- stale nonce, cold PLAY
+
+
+async def test_stale_nonce_gets_a_fresh_challenge_without_delay_or_ban(monkeypatch) -> None:
+    monkeypatch.setattr(rtsp_mod, "AUTH_FAILURE_DELAY", 5.0)  # a counted failure would stall the test
+    server = _server(AUTH_DIGEST, clock=lambda: 1000.0)
+    await _run(server)
+    for _ in range(6):  # a client that replays the challenge of an earlier connection on every reconnect
+        c = await _connect(server, AuthClient)
+        c.nonce = "nonce-of-an-older-connection"
+        status, hdrs, _ = await asyncio.wait_for(
+            RtspClient.request(c, "DESCRIBE", c.url(PATH), Authorization=c._authorization("DESCRIBE", c.url(PATH))), 2
+        )
+        assert status == 401 and "nonce-of-an-older-connection" not in hdrs["www-authenticate"]
+        fresh = AuthClient(c.reader, c.writer, c.port)  # same connection, now with the new challenge
+        fresh.nonce = re.search(r'nonce="([^"]+)"', hdrs["www-authenticate"]).group(1)
+        assert (await fresh.request("DESCRIBE", fresh.url(PATH)))[0] == 200
+    assert not server._throttle.banned("127.0.0.1")
+    await server.async_stop()
+
+
+async def test_play_is_answered_while_a_cold_camera_session_is_still_opening(monkeypatch) -> None:
+    monkeypatch.setattr(rtsp_mod, "PLAY_REPLY_WAIT", 0.2)
+    server = _server(AUTH_NONE)
+    src = await _run(server)
+    real = src.async_subscribe_media
+
+    async def slow(audio: bool = True):
+        await asyncio.sleep(0.8)  # the camera login takes a moment
+        return await real(audio)
+
+    src.async_subscribe_media = slow
+    c = await _connect(server)
+    await c.play(PATH)  # PLAY is answered before the subscription is there
+    assert not src.subs
+    await _eventually(lambda: src.subs)
+    src.feed(2)
+    assert (await c.frame())[0] in (0, 2)
+    await c.close()
+    await _eventually(lambda: not src.subs)  # released again
+    await server.async_stop()

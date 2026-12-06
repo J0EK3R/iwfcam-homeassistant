@@ -35,7 +35,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from ..const import AUTH_NONE
+from ..const import AUTH_DIGEST, AUTH_NONE
 from ..protocol.audio import ADPCMBlockError, adpcm_block_to_pcmu
 from ..protocol.subscription import AudioItem, MediaSubscription, VideoItem
 from .access import (
@@ -56,7 +56,8 @@ MAX_REQUEST_BYTES = 8 * 1024  # request line and headers
 HEADER_TIMEOUT = 5.0  # seconds to receive the rest of a request once it started
 CLIENT_TIMEOUT = 60.0  # a connection without any data for this long is closed
 WRITE_TIMEOUT = 2.0  # a client that does not accept data for this long is dropped
-PLAY_TIMEOUT = 15.0  # how long PLAY may take to open the camera session
+PLAY_TIMEOUT = 15.0  # how long opening the camera session may take
+PLAY_REPLY_WAIT = 2.0  # PLAY is answered after this long even if the cold camera session is not open yet
 MAX_CLIENTS_PER_CAMERA = 4
 MAX_CLIENTS = 16
 RESUBSCRIBE_PAUSES = (1.0, 2.0, 5.0, 10.0, 30.0)  # waits after a lost camera session
@@ -289,11 +290,22 @@ class RtspServer:
         header = req.headers.get("authorization")
         if is_authorized(header, req.method, conn.nonce, self._policy):
             return True
-        if header:  # credentials were sent and are wrong (a first request without them is normal)
+        if header and not self._is_stale(header, conn):
+            # Credentials for our current nonce are wrong (a first request without them is normal).
             self._throttle.failure(conn.peer)
             await asyncio.sleep(AUTH_FAILURE_DELAY)
         await self._reply(conn, cseq, 401, {"WWW-Authenticate": challenge(self._policy.auth, conn.nonce)})
         return False
+
+    def _is_stale(self, header: str, conn: _Connection) -> bool:
+        """True for a Digest header computed for another nonce, e.g. a cached challenge of an older connection.
+
+        That is no guessing: the client just gets a fresh challenge, without delay and without a ban strike.
+        """
+        if self._policy.auth != AUTH_DIGEST or not header.lower().startswith("digest "):
+            return False
+        match = re.search(r'nonce\s*=\s*"?([^",\s]*)', header, re.IGNORECASE)
+        return match is None or match.group(1) != conn.nonce
 
     def _token_of(self, url: str) -> str | None:
         """Registered token addressed by a request URL, None for an unknown path."""
@@ -336,7 +348,12 @@ class RtspServer:
         return True
 
     async def _play(self, conn: _Connection, req: _Request, token: str, cseq: str) -> bool:
-        """PLAY: open the camera session, then stream until the connection ends."""
+        """PLAY: open the camera session, then stream until the connection ends.
+
+        A cold camera session takes several seconds to open, longer than the read timeout of some clients
+        (go2rtc waits about 5 s). So PLAY is answered after at most ``PLAY_REPLY_WAIT`` seconds; when the session
+        is still opening, the media pump finishes the subscription and the first frames follow when they arrive.
+        """
         if not conn.channels or conn.token != token:
             await self._reply(conn, cseq, 455)
             return True
@@ -345,17 +362,31 @@ class RtspServer:
             await self._reply(conn, cseq, 404)
             return False
         if conn.pump is None:
+            subscribing = asyncio.ensure_future(
+                asyncio.wait_for(source.async_subscribe_media(_AUDIO_TRACK in conn.channels), PLAY_TIMEOUT)
+            )
+            # Owned by the connection as soon as it exists, so a drop before the pump ran cannot leak it.
+            subscribing.add_done_callback(lambda task: self._adopt(conn, task))
             try:
-                sub = await asyncio.wait_for(source.async_subscribe_media(_AUDIO_TRACK in conn.channels), PLAY_TIMEOUT)
-            except Exception as err:  # noqa: BLE001 - unreachable camera, login errors, ...: "unavailable" for the client
-                _LOGGER.debug("PLAY failed: %s", type(err).__name__)
+                done, _ = await asyncio.wait({subscribing}, timeout=PLAY_REPLY_WAIT)
+            except BaseException:
+                subscribing.cancel()
+                raise
+            if done and subscribing.exception() is not None:
+                # unreachable camera, login errors, ...: "unavailable" for the client
+                _LOGGER.debug("PLAY failed: %s", type(subscribing.exception()).__name__)
                 await self._reply(conn, cseq, 503)
                 return True
-            conn.sub = sub  # owned by the connection from here on, so a drop before the pump ran cannot leak it
-            conn.pump = asyncio.create_task(self._pump(conn, source, sub))
+            conn.pump = asyncio.create_task(self._pump(conn, source, subscribing))
         conn.playing = True
         await self._reply(conn, cseq, 200, {"Session": conn.session_id, "Range": "npt=0.000-"})
         return True
+
+    @staticmethod
+    def _adopt(conn: _Connection, task: asyncio.Future) -> None:
+        """Hand a finished camera subscription to the connection (closed by ``_release`` in any case)."""
+        if not task.cancelled() and task.exception() is None:
+            conn.sub = task.result()
 
     async def _pause(self, conn: _Connection, req: _Request, token: str, cseq: str) -> bool:
         """PAUSE is not supported for a live stream."""
@@ -403,11 +434,16 @@ class RtspServer:
 
     # ----------------------------------------------------------------- media
 
-    async def _pump(self, conn: _Connection, source: MediaSource, sub: MediaSubscription) -> None:
+    async def _pump(self, conn: _Connection, source: MediaSource, subscribing: asyncio.Future) -> None:
         """Convert and send media until the connection or the camera is gone."""
         sender = _MediaSender(conn.channels)
         pauses = iter(RESUBSCRIBE_PAUSES)
         try:
+            try:
+                sub = await subscribing  # usually done already; a cold session may still be opening
+            except Exception as err:  # noqa: BLE001 - the answer to PLAY is out: end the connection
+                _LOGGER.debug("camera session did not open: %s", type(err).__name__)
+                raise OSError from err
             while True:
                 try:
                     async with sub:
