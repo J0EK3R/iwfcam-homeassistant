@@ -4,7 +4,8 @@
   (empty = try the factory default 8888 and the empty password).
 * pick: choose one camera when the broadcast found several.
 * reauth: new password after the camera rejected the stored one.
-* options: optional RTSP stream source (go2rtc) and the session idle timeout.
+* options: optional RTSP stream source (go2rtc), the session idle timeout and the
+  access-controlled stream for an external go2rtc (with a step that shows the source line).
 
 The connection test logs in once and sets the camera clock, then closes the
 session again (stream off), so no session slot stays occupied.
@@ -35,14 +36,30 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import (
+    AUTH_MODES,
     CONF_BUILTIN_STREAM,
+    CONF_EXTERNAL_ALLOWED,
+    CONF_EXTERNAL_AUTH,
+    CONF_EXTERNAL_ENABLED,
+    CONF_EXTERNAL_LISTEN,
+    CONF_EXTERNAL_PASSWORD,
+    CONF_EXTERNAL_PORT,
+    CONF_EXTERNAL_REGENERATE,
+    CONF_EXTERNAL_SECRET_PATH,
+    CONF_EXTERNAL_TOKEN,
+    CONF_EXTERNAL_USERNAME,
     CONF_IDLE_TIMEOUT,
     CONF_STREAM_SOURCE,
     CONF_UID,
     DEFAULT_BUILTIN_STREAM,
+    DEFAULT_EXTERNAL_ENABLED,
+    DEFAULT_EXTERNAL_LISTEN,
+    DEFAULT_EXTERNAL_PORT,
     DEFAULT_IDLE_TIMEOUT,
     DOMAIN,
+    MAX_EXTERNAL_PORT,
     MAX_IDLE_TIMEOUT,
+    MIN_EXTERNAL_PORT,
     MIN_IDLE_TIMEOUT,
 )
 from .coordinator import IWFCamConfigEntry
@@ -56,6 +73,16 @@ from .protocol import (
     SessionsFullError,
     async_search,
 )
+from .stream.access import (
+    build_source_line,
+    external_defaults,
+    new_password,
+    new_path_token,
+    password_too_short,
+    suggest_port,
+    validate_external,
+)
+from .stream.manager import source_host
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -213,37 +240,128 @@ class IWFCamConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class IWFCamOptionsFlow(OptionsFlow):
-    """Options: built-in stream, stream source override and idle timeout."""
+    """Options: built-in stream, stream source override, idle timeout and the external go2rtc stream.
+
+    The external stream form is validated; when it is enabled a second step
+    shows the ready-to-paste go2rtc source line before the options are saved.
+    """
+
+    def __init__(self) -> None:
+        self._pending: dict[str, Any] = {}  # validated options waiting for the confirmation step
+
+    def _other_options(self) -> list[Mapping[str, Any]]:
+        """Options of the other camera entries (for the port conflict check)."""
+        mine = self.config_entry.entry_id
+        return [e.options for e in self.hass.config_entries.async_entries(DOMAIN) if e.entry_id != mine]
+
+    def _line(self, options: Mapping[str, Any]) -> str:
+        """The go2rtc source line of the options, or a dash while the external stream is off."""
+        if not options.get(CONF_EXTERNAL_ENABLED):
+            return "-"
+        host = source_host(self.hass, str(options.get(CONF_EXTERNAL_LISTEN, DEFAULT_EXTERNAL_LISTEN)))
+        return build_source_line(options, host)
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """The options form; validates the external stream fields."""
+        errors: dict[str, str] = {}
+        current = {**external_defaults(), CONF_EXTERNAL_PORT: suggest_port(self._other_options()),
+                   **self.config_entry.options}
         if user_input is not None:
-            user_input[CONF_STREAM_SOURCE] = (user_input.get(CONF_STREAM_SOURCE) or "").strip()
-            return self.async_create_entry(data=user_input)
-        options = self.config_entry.options
+            options = self._merge(user_input)
+            errors = validate_external(options, self._other_options())
+            if password_too_short(user_input.get(CONF_EXTERNAL_PASSWORD)):
+                errors[CONF_EXTERNAL_PASSWORD] = "password_too_short"
+            if not errors:
+                if not options.get(CONF_EXTERNAL_ENABLED):
+                    return self.async_create_entry(data=options)
+                self._pending = options
+                return await self.async_step_go2rtc_line()
+            current = {**current, **user_input}  # keep what the user typed
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_BUILTIN_STREAM,
-                        default=options.get(CONF_BUILTIN_STREAM, DEFAULT_BUILTIN_STREAM),
-                    ): BooleanSelector(),
-                    vol.Optional(
-                        CONF_STREAM_SOURCE,
-                        description={"suggested_value": options.get(CONF_STREAM_SOURCE, "")},
-                    ): TextSelector(TextSelectorConfig(type=TextSelectorType.URL)),
-                    vol.Required(
-                        CONF_IDLE_TIMEOUT,
-                        default=options.get(CONF_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT),
-                    ): NumberSelector(
-                        NumberSelectorConfig(
-                            min=MIN_IDLE_TIMEOUT,
-                            max=MAX_IDLE_TIMEOUT,
-                            step=1,
-                            unit_of_measurement="s",
-                            mode=NumberSelectorMode.BOX,
-                        )
-                    ),
-                }
-            ),
+            data_schema=self._schema(current),
+            errors=errors,
+            description_placeholders={"line": self._line(self.config_entry.options)},
+        )
+
+    async def async_step_go2rtc_line(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Show the source line for go2rtc; submitting saves the options."""
+        if user_input is not None:
+            return self.async_create_entry(data=self._pending)
+        return self.async_show_form(
+            step_id="go2rtc_line",
+            data_schema=vol.Schema({}),
+            description_placeholders={"line": self._line(self._pending)},
+        )
+
+    def _merge(self, user_input: dict[str, Any]) -> dict[str, Any]:
+        """Options to store: the form values plus the generated password and path token.
+
+        A typed password replaces the stored one; "regenerate" replaces the
+        password and the token with new random values; otherwise the stored
+        secrets are kept (generated on first use).
+        """
+        old = self.config_entry.options
+        options = {k: v for k, v in user_input.items() if k not in (CONF_EXTERNAL_REGENERATE, CONF_EXTERNAL_PASSWORD)}
+        options[CONF_STREAM_SOURCE] = (user_input.get(CONF_STREAM_SOURCE) or "").strip()
+        options[CONF_EXTERNAL_PORT] = int(user_input.get(CONF_EXTERNAL_PORT, DEFAULT_EXTERNAL_PORT))
+        for key in (CONF_EXTERNAL_LISTEN, CONF_EXTERNAL_ALLOWED, CONF_EXTERNAL_USERNAME):
+            options[key] = str(user_input.get(key, "")).strip()
+        if options[CONF_EXTERNAL_ENABLED]:
+            regenerate = user_input.get(CONF_EXTERNAL_REGENERATE, False)
+            options[CONF_EXTERNAL_PASSWORD] = (
+                new_password() if regenerate
+                else user_input.get(CONF_EXTERNAL_PASSWORD) or old.get(CONF_EXTERNAL_PASSWORD) or new_password()
+            )
+            options[CONF_EXTERNAL_TOKEN] = (
+                new_path_token() if regenerate else old.get(CONF_EXTERNAL_TOKEN) or new_path_token()
+            )
+        else:  # keep earlier secrets, so switching the stream off and on does not change the URL
+            for key in (CONF_EXTERNAL_PASSWORD, CONF_EXTERNAL_TOKEN):
+                if old.get(key):
+                    options[key] = old[key]
+        return options
+
+    @staticmethod
+    def _schema(values: Mapping[str, Any]) -> vol.Schema:
+        """Form schema; ``values`` are the defaults shown."""
+        return vol.Schema(
+            {
+                vol.Required(
+                    CONF_BUILTIN_STREAM, default=values.get(CONF_BUILTIN_STREAM, DEFAULT_BUILTIN_STREAM)
+                ): BooleanSelector(),
+                vol.Optional(
+                    CONF_STREAM_SOURCE, description={"suggested_value": values.get(CONF_STREAM_SOURCE, "")}
+                ): TextSelector(TextSelectorConfig(type=TextSelectorType.URL)),
+                vol.Required(
+                    CONF_IDLE_TIMEOUT, default=values.get(CONF_IDLE_TIMEOUT, DEFAULT_IDLE_TIMEOUT)
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_IDLE_TIMEOUT,
+                        max=MAX_IDLE_TIMEOUT,
+                        step=1,
+                        unit_of_measurement="s",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_EXTERNAL_ENABLED, default=values.get(CONF_EXTERNAL_ENABLED, DEFAULT_EXTERNAL_ENABLED)
+                ): BooleanSelector(),
+                vol.Required(CONF_EXTERNAL_LISTEN, default=values[CONF_EXTERNAL_LISTEN]): TextSelector(),
+                vol.Required(CONF_EXTERNAL_PORT, default=values[CONF_EXTERNAL_PORT]): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_EXTERNAL_PORT, max=MAX_EXTERNAL_PORT, step=1, mode=NumberSelectorMode.BOX
+                    )
+                ),
+                vol.Required(CONF_EXTERNAL_ALLOWED, default=values[CONF_EXTERNAL_ALLOWED]): TextSelector(
+                    TextSelectorConfig(multiline=True)
+                ),
+                vol.Required(CONF_EXTERNAL_AUTH, default=values[CONF_EXTERNAL_AUTH]): SelectSelector(
+                    SelectSelectorConfig(options=list(AUTH_MODES), translation_key=CONF_EXTERNAL_AUTH)
+                ),
+                vol.Required(CONF_EXTERNAL_USERNAME, default=values[CONF_EXTERNAL_USERNAME]): TextSelector(),
+                vol.Optional(CONF_EXTERNAL_PASSWORD): _PASSWORD_SELECTOR,
+                vol.Required(CONF_EXTERNAL_SECRET_PATH, default=values[CONF_EXTERNAL_SECRET_PATH]): BooleanSelector(),
+                vol.Required(CONF_EXTERNAL_REGENERATE, default=False): BooleanSelector(),
+            }
         )

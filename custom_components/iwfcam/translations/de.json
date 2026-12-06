@@ -48,14 +48,47 @@
         "data": {
           "builtin_stream": "Integrierter Stream für Home Assistant",
           "stream_source": "Stream-Quelle (RTSP-URL)",
-          "idle_timeout": "Leerlauf-Timeout der Sitzung"
+          "idle_timeout": "Leerlauf-Timeout der Sitzung",
+          "external_enabled": "Stream für ein externes go2rtc",
+          "external_listen": "Lauschadresse",
+          "external_port": "Port",
+          "external_allowed": "Erlaubte Client-Adressen",
+          "external_auth": "Anmeldung",
+          "external_username": "Benutzername",
+          "external_password": "Neues Passwort",
+          "external_secret_path": "Geheimer Pfad",
+          "external_regenerate": "Neues Passwort und neuen Pfad erzeugen"
         },
         "data_description": {
           "builtin_stream": "Stellt die Kamera dem go2rtc von Home Assistant bereit (WebRTC mit Ton, benötigt ffmpeg). Eine unten konfigurierte Stream-Quelle hat Vorrang.",
           "stream_source": "Optional der H.264-Stream der go2rtc-Bridge, z. B. rtsp://127.0.0.1:8554/cam1_h264. Ersetzt den integrierten Stream.",
-          "idle_timeout": "Die Kamerasitzung wird nach so vielen Sekunden ohne Zuschauer geschlossen."
-        }
+          "idle_timeout": "Die Kamerasitzung wird nach so vielen Sekunden ohne Zuschauer geschlossen.",
+          "external_enabled": "Öffnet einen RTSP-Listener mit eigenem Port für diese Kamera. Er teilt die Kamerasitzung mit Home Assistant, die Kamera hat also weiterhin nur eine Verbindung.",
+          "external_listen": "127.0.0.1 = nur dieser Rechner (go2rtc-App mit Host-Netzwerk). Läuft go2rtc woanders: Adresse der Netzwerkkarte dieses Rechners oder 0.0.0.0 für alle.",
+          "external_port": "Fester TCP-Port; jede Kamera braucht einen eigenen Port (und eine Firewall-Regel, wenn go2rtc auf einem anderen Rechner läuft).",
+          "external_allowed": "IP-Adressen oder Netze (CIDR), die sich verbinden dürfen, getrennt durch Komma oder Leerzeichen. Alle anderen werden sofort getrennt.",
+          "external_auth": "Digest oder Basic mit Benutzer und Passwort. Ohne Anmeldung geht es nur bei einem Loopback-Listener oder Netzen ab /24 und enger.",
+          "external_username": "1-32 Zeichen: Buchstaben, Ziffern, Punkt, Bindestrich, Unterstrich.",
+          "external_password": "Leer lassen, um das erzeugte Passwort zu behalten. Eigene Passwörter brauchen mindestens 12 Zeichen.",
+          "external_secret_path": "Hängt ein zufälliges Token an den Pfad. Ohne ist der Pfad /live.",
+          "external_regenerate": "Ersetzt Passwort und Pfad-Token; die Quellzeile in go2rtc muss dann angepasst werden."
+        },
+        "description": "Streams dieser Kamera. Der externe Stream für ein go2rtc außerhalb von Home Assistant ist standardmäßig aus. Achtung: RTSP ist nicht verschlüsselt; nur in einem vertrauenswürdigen Netz verwenden. Aktuelle Quellzeile (geheim halten): {line}"
+      },
+      "go2rtc_line": {
+        "title": "Quelle für go2rtc",
+        "description": "Trage diese Zeile als Quelle in go2rtc ein. Sie enthält die Anmeldedaten, gib sie nicht weiter. Für Browser und Home Assistant: ffmpeg:<Zeile>#video=h264#audio=opus.\n\n{line}"
       }
+    },
+    "error": {
+      "invalid_listen": "Gib eine IP-Adresse ein (keinen Hostnamen), z. B. 127.0.0.1 oder 0.0.0.0.",
+      "invalid_port": "Der Port muss zwischen 1024 und 65535 liegen.",
+      "port_in_use": "Eine andere Kamera verwendet diesen Port schon.",
+      "invalid_network": "Gib IP-Adressen oder Netze wie 192.0.2.10 oder 192.0.2.0/24 ein (nicht /0).",
+      "open_without_auth": "Ohne Anmeldung sind nur ein Loopback-Listener oder Netze ab /24 (IPv6 /64) und enger erlaubt.",
+      "invalid_username": "Verwende 1-32 Buchstaben, Ziffern, Punkte, Bindestriche oder Unterstriche.",
+      "password_too_short": "Das Passwort braucht mindestens 12 Zeichen.",
+      "invalid_auth_mode": "Wähle Digest, Basic oder Keine."
     }
   },
   "entity": {
@@ -144,6 +177,10 @@
     "sleep_mode_enabled": {
       "title": "Schlafmodus ist bei {name} aktiv",
       "description": "Bei der Kamera {name} ist der Schlafmodus eingeschaltet. Nach der Ruhezeit schläft sie ein, antwortet dann nicht mehr und streamt nicht mehr im lokalen Netz und lässt sich von Home Assistant nicht aufwecken. Schalte den Schlafmodus in der Kamera-App aus. Diese Integration ändert den Schlafmodus nicht selbst; der Hinweis verschwindet, sobald die Kamera den Schlafmodus als aus meldet."
+    },
+    "external_bind_failed": {
+      "title": "Externer Stream von {name} kann nicht starten",
+      "description": "Der externe go2rtc-Stream von {name} konnte nicht auf {address}:{port} lauschen ({error}). Vielleicht belegt ein anderes Programm oder eine andere Kamera den Port, oder die Adresse gehört nicht zu diesem Rechner. Ändere die Optionen der Kamera; der integrierte Stream ist nicht betroffen."
     }
   },
   "services": {
@@ -171,6 +208,15 @@
           "name": "Wartezeit",
           "description": "Wie lange Antworten der Kamera gesammelt werden."
         }
+      }
+    }
+  },
+  "selector": {
+    "external_auth": {
+      "options": {
+        "digest": "Digest (empfohlen)",
+        "basic": "Basic",
+        "none": "Keine"
       }
     }
   }
