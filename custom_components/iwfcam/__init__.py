@@ -51,7 +51,14 @@ from .coordinator import (
     sleep_issue_id,
 )
 from .protocol import IWFCamClient, LoginError, is_blocked_command, resolve_host
-from .stream.manager import async_acquire_server, async_release_server, new_token
+from .stream.manager import (
+    async_acquire_server,
+    async_release_server,
+    async_start_external,
+    async_stop_external,
+    ensure_external_secrets,
+    new_token,
+)
 from .stream.rtsp import RtspServer
 
 _LOGGER = logging.getLogger(__name__)
@@ -165,17 +172,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
     # only makes these entities unavailable, it does not fail the setup.
     status_coordinator = IWFCamStatusCoordinator(hass, entry, client)
     await status_coordinator.async_refresh()
+    ensure_external_secrets(hass, entry)  # before the options are snapshotted below
     entry.runtime_data = IWFCamData(
         client=client,
         coordinator=coordinator,
         status_coordinator=status_coordinator,
         options=dict(entry.options),
         stream_server=await _async_start_stream_source(hass, entry, client),
+        external_server=await async_start_external(hass, entry, client),
     )
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except BaseException:
-        # Setup failed: give the shared RTSP server back, or it would run forever.
+        # Setup failed: give the RTSP servers back, or they would run forever.
+        await async_stop_external(hass, entry, entry.runtime_data.external_server)
         server = entry.runtime_data.stream_server
         if server is not None:
             server.unregister(entry.data[CONF_STREAM_TOKEN])
@@ -189,6 +199,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> b
     """Unload a config entry and free the camera session slot."""
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
+        await async_stop_external(hass, entry, entry.runtime_data.external_server)
         server = entry.runtime_data.stream_server
         if server is not None:
             server.unregister(entry.data[CONF_STREAM_TOKEN])

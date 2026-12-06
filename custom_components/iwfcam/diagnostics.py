@@ -16,10 +16,21 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.const import CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_STREAM_TOKEN
+from .const import (
+    CONF_EXTERNAL_ALLOWED,
+    CONF_EXTERNAL_AUTH,
+    CONF_EXTERNAL_ENABLED,
+    CONF_EXTERNAL_LISTEN,
+    CONF_EXTERNAL_PASSWORD,
+    CONF_EXTERNAL_PORT,
+    CONF_EXTERNAL_TOKEN,
+    CONF_STREAM_TOKEN,
+)
 from .coordinator import IWFCamConfigEntry
+from .stream.access import external_defaults
 
-TO_REDACT = {CONF_PASSWORD, CONF_STREAM_TOKEN}  # the token is the secret path of the RTSP source
+# The tokens are secret RTSP paths, the external password is the login of the external stream.
+TO_REDACT = {CONF_PASSWORD, CONF_STREAM_TOKEN, CONF_EXTERNAL_PASSWORD, CONF_EXTERNAL_TOKEN}
 
 
 async def async_get_config_entry_diagnostics(
@@ -29,14 +40,26 @@ async def async_get_config_entry_diagnostics(
     client = entry.runtime_data.client
     coordinator = entry.runtime_data.coordinator
     server = entry.runtime_data.stream_server
+    external = entry.runtime_data.external_server
+    settings = {**external_defaults(), **entry.options}  # stored options over the defaults
     return {
         "entry": {
             "data": async_redact_data(dict(entry.data), TO_REDACT),
-            "options": dict(entry.options),
+            "options": async_redact_data(dict(entry.options), TO_REDACT),
         },
         "builtin_stream": {
             "enabled": server is not None,
             "port": server.port if server else None,  # loopback only; the token is never shown
+        },
+        # Settings and state of the external go2rtc stream; the login and the path are never shown.
+        "external_stream": {
+            "enabled": bool(settings[CONF_EXTERNAL_ENABLED]),
+            "bound": external is not None,
+            "listen": settings[CONF_EXTERNAL_LISTEN],
+            "port": settings[CONF_EXTERNAL_PORT],
+            "auth": settings[CONF_EXTERNAL_AUTH],
+            "allowed": settings[CONF_EXTERNAL_ALLOWED],
+            "clients": external.client_count if external else 0,
         },
         "camera": asdict(coordinator.data) if coordinator.data else None,
         "last_update_success": coordinator.last_update_success,

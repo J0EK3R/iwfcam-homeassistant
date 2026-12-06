@@ -65,6 +65,7 @@ class IWFCamData:
     status_coordinator: IWFCamStatusCoordinator
     options: dict  # options at setup time; a change of them reloads the entry
     stream_server: RtspServer | None = None  # shared server, set while the built-in source is on
+    external_server: RtspServer | None = None  # own listener of the external go2rtc stream, when enabled and bound
 
 
 type IWFCamConfigEntry = ConfigEntry[IWFCamData]
