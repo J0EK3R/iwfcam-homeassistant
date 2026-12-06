@@ -85,7 +85,7 @@
       },
       "go2rtc_line": {
         "title": "Quelle für go2rtc",
-        "description": "Trage diese Zeile als Quelle in go2rtc ein. Sie enthält die Anmeldedaten, gib sie nicht weiter. Für Browser und Home Assistant: ffmpeg:<Zeile>#video=h264#audio=opus.\n\n{line}"
+        "description": "Trage diese Zeile als Quelle in go2rtc ein. Sie enthält die Anmeldedaten, gib sie nicht weiter. Für Browser und Home Assistant: ffmpeg: vor die Zeile setzen und #video=h264#audio=opus anhängen.\n\n{line}"
       },
       "password": {
         "title": "Kamera-Passwort ändern",
