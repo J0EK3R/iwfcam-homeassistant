@@ -3,7 +3,10 @@
 The client opens a camera session only while something needs it:
 
 * a picture (snapshot or MJPEG stream of the Home Assistant camera entity),
-* a control command (time sync, raw command service).
+* a control command (time sync, raw command service),
+* a media subscription (:meth:`IWFCamClient.async_subscribe_media`): the live video and
+  audio of the built-in RTSP stream source. Several consumers share the one session; it
+  stays open while at least one subscription exists.
 
 A session is closed again after ``idle_timeout`` seconds without demand. That
 keeps the camera's 8 session slots free for the go2rtc bridge and the official
@@ -47,6 +50,7 @@ from dataclasses import dataclass, field
 from .control import (
     CLASS_HEARTBEAT,
     CLASS_LIVE,
+    LIVE_AUDIO,
     LIVE_VIDEO,
     ControlRecord,
     build_control,
@@ -103,6 +107,7 @@ from .status import (
     decode_status_record,
     is_blocked_command,
 )
+from .subscription import AudioItem, MediaSubscription, VideoItem
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -162,6 +167,7 @@ class ClientStats:
     video_frames: int = 0
     frames_dropped: int = 0
     audio_packets: int = 0
+    media_dropped: int = 0  # items dropped from slow media subscriptions
     control_records: int = 0
     last_error: str | None = None
 
@@ -262,6 +268,7 @@ class _Session:
             return None
         if isinstance(media, AudioPacket):
             stats.audio_packets += 1
+            self.client._on_audio(media.timestamp_ms, media.data)
             return media.frame_id & 0xFFFF
         self.saw_video = True
         frame = self.reasm.add(media, time.monotonic())
@@ -274,7 +281,7 @@ class _Session:
             self.client.dropped_base += 1
             return frame.id  # still acknowledge it
         stats.video_frames += 1
-        self.client._on_frame(jpeg, frame.header.width, frame.header.height)
+        self.client._on_frame(jpeg, frame.header.width, frame.header.height, frame.header.timestamp_ms)
         return frame.id
 
     def _on_control(self, rec_type: int, raw: bytes) -> None:
@@ -326,6 +333,8 @@ class _Session:
                     # get no traffic (behaviour of the camera not known yet).
                     reason = "silence while streaming" if self.live_mask else "silence"
                     break
+                if self.client.has_subscribers:
+                    self.last_demand = now  # somebody watches: the idle timeout does not apply
                 if now - self.last_demand >= self.client.idle_timeout:
                     reason = "idle"
                     break
@@ -415,6 +424,7 @@ class IWFCamClient:
         self._lock = asyncio.Lock()  # serialises opening sessions
         self._write_lock = asyncio.Lock()  # serialises settings writes (acks must not mix)
         self._frame_waiters: list[asyncio.Future] = []
+        self._subscriptions: list[MediaSubscription] = []
         self._listeners: list[Callable[[], None]] = []
         self._status_listeners: list[Callable[[], None]] = []
         self.status = CameraStatus()  # merged status values, filled by status records
@@ -431,6 +441,11 @@ class IWFCamClient:
     def streaming(self) -> bool:
         """True while the live stream is requested."""
         return self.connected and bool(self._session and self._session.live_mask)
+
+    @property
+    def has_subscribers(self) -> bool:
+        """True while somebody consumes the live media (see :meth:`async_subscribe_media`)."""
+        return bool(self._subscriptions)
 
     @property
     def session_id(self) -> int | None:
@@ -613,6 +628,11 @@ class IWFCamClient:
             if not waiter.done():
                 waiter.set_exception(ConnectionError("camera session ended"))
         self._frame_waiters.clear()
+        # Subscribers get the error after their buffered items; they subscribe again
+        # (which opens a new session) when they want to continue.
+        for sub in self._subscriptions:
+            sub.fail(ConnectionError("camera session ended"))
+        self._subscriptions.clear()
         self._notify()
 
     async def async_close(self) -> None:
@@ -630,8 +650,8 @@ class IWFCamClient:
 
     # ----------------------------------------------------------------- frames
 
-    def _on_frame(self, jpeg: bytes, width: int, height: int) -> None:
-        """Store a new frame and wake up everybody waiting for one."""
+    def _on_frame(self, jpeg: bytes, width: int, height: int, timestamp_ms: int = 0) -> None:
+        """Store a new frame, wake up everybody waiting for one and feed the subscriptions."""
         self.last_frame = jpeg
         self.last_frame_time = time.monotonic()
         self.frame_size = (width, height)
@@ -639,6 +659,55 @@ class IWFCamClient:
             if not waiter.done():
                 waiter.set_result(jpeg)
         self._frame_waiters.clear()
+        if self._subscriptions:
+            self._publish(VideoItem(timestamp_ms, jpeg, width, height))
+
+    def _on_audio(self, timestamp_ms: int, data: bytes) -> None:
+        """Feed an audio block to the subscriptions that want audio."""
+        if self._subscriptions:
+            self._publish(AudioItem(timestamp_ms, data))
+
+    def _publish(self, item: VideoItem | AudioItem) -> None:
+        """Hand an item to every subscription and count what slow ones lost."""
+        for sub in self._subscriptions:
+            before = sub.dropped
+            sub.publish(item)
+            self.stats.media_dropped += sub.dropped - before
+
+    async def async_subscribe_media(self, audio: bool = True) -> MediaSubscription:
+        """Start receiving the live media (video, optionally audio) of the camera.
+
+        Opens the session when needed and raises the live mask to video (+ audio).
+        All consumers share the one session; the session stays open while at
+        least one subscription exists. Raises the login/network errors of
+        opening a session. Release with ``close()`` or ``async with``.
+        """
+        session = await self._async_session()
+        sub = MediaSubscription(audio, self._unsubscribe)
+        self._subscriptions.append(sub)
+        self._raise_mask(session, LIVE_VIDEO | (LIVE_AUDIO if audio else 0))
+        return sub
+
+    def _unsubscribe(self, sub: MediaSubscription) -> None:
+        """Remove a subscription; the idle timeout closes the session later."""
+        if sub in self._subscriptions:
+            self._subscriptions.remove(sub)
+        sub.fail(ConnectionError("subscription closed"))
+        if self._session is not None:
+            self._session.last_demand = time.monotonic()  # the idle timeout counts from now
+
+    def _raise_mask(self, session: _Session, wanted: int) -> None:
+        """Raise the live mask to include ``wanted`` bits; it is never lowered here.
+
+        A snapshot (video only) must not cut off the audio of a viewer, and the
+        mask only goes down when the stream is stopped or the session closes.
+        """
+        mask = session.live_mask | wanted
+        if mask != session.live_mask:
+            session.live_mask = mask
+            session.saw_video = False
+            session.send(build_live(session.id, mask))
+            self._notify()
 
     async def async_get_frame(self, timeout: float = 6.0) -> bytes:
         """Return a current JPEG picture.
@@ -649,11 +718,7 @@ class IWFCamClient:
         it stops after ``idle_timeout``.
         """
         session = await self._async_session()
-        if session.live_mask != LIVE_VIDEO:
-            session.live_mask = LIVE_VIDEO  # video only: HA shows no MJPEG audio
-            session.saw_video = False
-            session.send(build_live(session.id, LIVE_VIDEO))
-            self._notify()
+        self._raise_mask(session, LIVE_VIDEO)  # video only: HA shows no MJPEG audio
         if self.last_frame is not None and time.monotonic() - self.last_frame_time < FRESH_FRAME_AGE:
             return self.last_frame
         waiter = asyncio.get_running_loop().create_future()

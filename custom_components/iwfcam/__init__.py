@@ -29,10 +29,13 @@ from .const import (
     ATTR_PAYLOAD,
     ATTR_SUB,
     ATTR_WAIT,
+    CONF_BUILTIN_STREAM,
     CONF_FIRMWARE,
     CONF_IDLE_TIMEOUT,
     CONF_MAC,
+    CONF_STREAM_TOKEN,
     CONF_UID,
+    DEFAULT_BUILTIN_STREAM,
     DEFAULT_IDLE_TIMEOUT,
     DOMAIN,
     SERVICE_SEND_RAW_COMMAND,
@@ -48,6 +51,8 @@ from .coordinator import (
     sleep_issue_id,
 )
 from .protocol import IWFCamClient, LoginError, is_blocked_command, resolve_host
+from .stream.manager import async_acquire_server, async_release_server, new_token
+from .stream.rtsp import RtspServer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -165,6 +170,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
         coordinator=coordinator,
         status_coordinator=status_coordinator,
         options=dict(entry.options),
+        stream_server=await _async_start_stream_source(hass, entry, client),
     )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
@@ -175,10 +181,32 @@ async def async_unload_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> b
     """Unload a config entry and free the camera session slot."""
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
+        server = entry.runtime_data.stream_server
+        if server is not None:
+            server.unregister(entry.data[CONF_STREAM_TOKEN])
+            await async_release_server(hass)
         await entry.runtime_data.client.async_close()
         # The sleep mode repair issue belongs to the loaded entry.
         ir.async_delete_issue(hass, DOMAIN, sleep_issue_id(entry))
     return unloaded
+
+
+async def _async_start_stream_source(
+    hass: HomeAssistant, entry: IWFCamConfigEntry, client: IWFCamClient
+) -> RtspServer | None:
+    """Publish the camera on the shared loopback RTSP server (built-in stream source).
+
+    Creates the camera's secret path token on first use. Returns None when the
+    option is off. The server only opens the camera session when go2rtc starts
+    to play the stream, so registering costs nothing.
+    """
+    if not entry.options.get(CONF_BUILTIN_STREAM, DEFAULT_BUILTIN_STREAM):
+        return None
+    if not entry.data.get(CONF_STREAM_TOKEN):
+        hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_STREAM_TOKEN: new_token()})
+    server = await async_acquire_server(hass)
+    server.register(entry.data[CONF_STREAM_TOKEN], client)
+    return server
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: IWFCamConfigEntry) -> None:

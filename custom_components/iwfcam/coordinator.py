@@ -48,6 +48,7 @@ from .protocol import (
     resolve_host,
 )
 from .protocol.info import DeviceDetails, async_query_device_info
+from .stream.rtsp import RtspServer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -63,6 +64,7 @@ class IWFCamData:
     coordinator: IWFCamCoordinator
     status_coordinator: IWFCamStatusCoordinator
     options: dict  # options at setup time; a change of them reloads the entry
+    stream_server: RtspServer | None = None  # shared server, set while the built-in source is on
 
 
 type IWFCamConfigEntry = ConfigEntry[IWFCamData]

@@ -16,9 +16,10 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.const import CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 
+from .const import CONF_STREAM_TOKEN
 from .coordinator import IWFCamConfigEntry
 
-TO_REDACT = {CONF_PASSWORD}
+TO_REDACT = {CONF_PASSWORD, CONF_STREAM_TOKEN}  # the token is the secret path of the RTSP source
 
 
 async def async_get_config_entry_diagnostics(
@@ -27,10 +28,15 @@ async def async_get_config_entry_diagnostics(
     """Return diagnostics for a config entry."""
     client = entry.runtime_data.client
     coordinator = entry.runtime_data.coordinator
+    server = entry.runtime_data.stream_server
     return {
         "entry": {
             "data": async_redact_data(dict(entry.data), TO_REDACT),
             "options": dict(entry.options),
+        },
+        "builtin_stream": {
+            "enabled": server is not None,
+            "port": server.port if server else None,  # loopback only; the token is never shown
         },
         "camera": asdict(coordinator.data) if coordinator.data else None,
         "last_update_success": coordinator.last_update_success,

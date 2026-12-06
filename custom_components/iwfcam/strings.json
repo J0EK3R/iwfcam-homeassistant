@@ -46,11 +46,13 @@
       "init": {
         "title": "iWFCam options",
         "data": {
+          "builtin_stream": "Built-in stream for Home Assistant",
           "stream_source": "Stream source (RTSP URL)",
           "idle_timeout": "Session idle timeout"
         },
         "data_description": {
-          "stream_source": "Optional H.264 stream of the go2rtc bridge, e.g. rtsp://127.0.0.1:8554/cam1_h264. Enables WebRTC/HLS in the camera dialog.",
+          "builtin_stream": "Offers the camera to Home Assistant's go2rtc (WebRTC with sound, needs ffmpeg). A configured stream source below takes precedence.",
+          "stream_source": "Optional H.264 stream of the go2rtc bridge, e.g. rtsp://127.0.0.1:8554/cam1_h264. Overrides the built-in stream.",
           "idle_timeout": "The camera session is closed after this many seconds without viewers."
         }
       }

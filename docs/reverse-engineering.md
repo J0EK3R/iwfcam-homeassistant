@@ -230,3 +230,12 @@ runs: it stops the stream.**
 | 0x1c | u32 | brightness 0..100 | certain |
 | 0x20 | u32 | contrast 0..100 | certain |
 | 0x3c | char[4] | video codec `MJPG` | certain |
+
+## Audio
+
+With live mask bit 1 the camera sends audio records (media type 3, subtype 1) next to the video: `u32` id at 0x10,
+`u32` length at 0x14, `u32` camera time in ms at 0x18, data from 0x1c. The data is one IMA-ADPCM block of 516 bytes
+(`int16` LE predictor, `u8` step index, one reserved byte, then 512 bytes with two 4-bit codes each, low nibble first)
+that decodes to 1025 samples at 8 kHz (about 128 ms); a block arrives every 120-140 ms. Every block is
+self-contained. Measured on two cameras. The built-in stream source converts the blocks to PCMU, see
+[streaming.md](streaming.md).

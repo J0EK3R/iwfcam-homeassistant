@@ -22,6 +22,7 @@ from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFl
 from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -34,9 +35,11 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import (
+    CONF_BUILTIN_STREAM,
     CONF_IDLE_TIMEOUT,
     CONF_STREAM_SOURCE,
     CONF_UID,
+    DEFAULT_BUILTIN_STREAM,
     DEFAULT_IDLE_TIMEOUT,
     DOMAIN,
     MAX_IDLE_TIMEOUT,
@@ -210,7 +213,7 @@ class IWFCamConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class IWFCamOptionsFlow(OptionsFlow):
-    """Options: stream source and idle timeout."""
+    """Options: built-in stream, stream source override and idle timeout."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
@@ -221,6 +224,10 @@ class IWFCamOptionsFlow(OptionsFlow):
             step_id="init",
             data_schema=vol.Schema(
                 {
+                    vol.Required(
+                        CONF_BUILTIN_STREAM,
+                        default=options.get(CONF_BUILTIN_STREAM, DEFAULT_BUILTIN_STREAM),
+                    ): BooleanSelector(),
                     vol.Optional(
                         CONF_STREAM_SOURCE,
                         description={"suggested_value": options.get(CONF_STREAM_SOURCE, "")},

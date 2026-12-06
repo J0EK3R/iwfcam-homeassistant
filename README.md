@@ -17,7 +17,7 @@ password, sleep mode, ...) are not decoded yet; the integration contains the too
 
 | Entity / function | What it does |
 | --- | --- |
-| Camera | MJPEG picture straight from the camera (snapshot and MJPEG stream). The camera session is opened on demand and closed after the idle timeout (default 30 s). |
+| Camera | MJPEG picture straight from the camera (snapshot and MJPEG stream). With Home Assistant's go2rtc also a WebRTC live view **with sound**, no bridge needed (see [docs/streaming.md](docs/streaming.md)). The camera session is opened on demand, shared by everything, and closed after the idle timeout (default 30 s). |
 | Connectivity (binary sensor) | On while the camera answers the LAN search (polled every 30 s). |
 | Session (sensor) | `idle`, `connected` or `streaming`. Session port and frame counter are available as disabled diagnostic sensors. |
 | Battery (sensor) | Battery level in percent. |
@@ -97,10 +97,12 @@ and its own entities; nothing is shared between them. With a host name as addres
 
 ### Options
 
-- **Stream source**: optional RTSP URL, for example the H.264 stream of the go2rtc bridge
-  (`rtsp://127.0.0.1:8554/cam1_h264`, see the bridge's
-  [go2rtc docs](https://github.com/J0EK3R/iwfcam-bridge/blob/main/docs/go2rtc.md)). With it, the camera dialog uses
-  WebRTC/HLS (with audio) instead of MJPEG.
+- **Built-in stream for Home Assistant** (default on): offers the camera to Home Assistant's go2rtc as a local stream
+  source (WebRTC with sound, needs `ffmpeg`, see [docs/streaming.md](docs/streaming.md)).
+- **Stream source**: optional RTSP URL that overrides the built-in stream, for example the H.264 stream of the go2rtc
+  bridge (`rtsp://127.0.0.1:8554/cam1_h264`, see the bridge's
+  [go2rtc docs](https://github.com/J0EK3R/iwfcam-bridge/blob/main/docs/go2rtc.md)). Use it with an external go2rtc, Frigate
+  or a pre-transcoded stream.
 - **Session idle timeout**: seconds without viewers before the camera session is closed (10-600, default 30).
 
 ## Raw command service

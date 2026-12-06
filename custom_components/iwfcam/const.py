@@ -10,13 +10,16 @@ DOMAIN: Final = "iwfcam"
 # Config entry data keys (CONF_HOST and CONF_PASSWORD come from homeassistant.const).
 CONF_UID: Final = "uid"
 CONF_MAC: Final = "mac"  # from the UDP 17900 device info, links the router device
+CONF_STREAM_TOKEN: Final = "stream_token"  # secret path of the built-in RTSP source (128 bit)
 CONF_FIRMWARE: Final = "firmware"
 CONF_HW_VERSION: Final = "hw_version"  # hardware version from the device info record
 
 # Option keys.
 CONF_STREAM_SOURCE: Final = "stream_source"  # optional RTSP URL, e.g. go2rtc output
+CONF_BUILTIN_STREAM: Final = "builtin_stream"  # offer the built-in source to HA's go2rtc (default on)
 CONF_IDLE_TIMEOUT: Final = "idle_timeout"  # seconds a session stays open without demand
 
+DEFAULT_BUILTIN_STREAM: Final = True
 DEFAULT_IDLE_TIMEOUT: Final = 30
 MIN_IDLE_TIMEOUT: Final = 10
 MAX_IDLE_TIMEOUT: Final = 600

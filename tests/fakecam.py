@@ -120,6 +120,35 @@ FAKE_JPEG = b"\xff\xd8" + b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01
 ) * 12 + b"\xff\xd9"
 
 
+def build_test_jpeg(
+    *, y_sampling: int = 0x21, width: int = 640, height: int = 480, restart: int = 0, fill: bool = False,
+    scan: bytes | None = None,
+) -> bytes:
+    """A structurally valid baseline JPEG (headers + made-up scan data) for the RTP/JPEG tests.
+
+    ``y_sampling`` 0x21 is 4:2:2, 0x22 is 4:2:0; ``fill`` inserts 0xFF fill bytes between the
+    header segments like the real camera does. The entropy coded data is arbitrary bytes
+    without 0xFF, which is enough for a packetiser that does not decode it.
+    """
+    def seg(marker: int, body: bytes) -> bytes:
+        return (b"\xff" if fill else b"") + bytes([0xFF, marker]) + struct.pack(">H", len(body) + 2) + body
+
+    qt0, qt1 = bytes(range(1, 65)), bytes(range(65, 129))
+    sof = struct.pack(">BHHB", 8, height, width, 3) + bytes([1, y_sampling, 0, 2, 0x11, 1, 3, 0x11, 1])
+    out = b"\xff\xd8" + seg(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+    out += seg(0xDB, b"\x00" + qt0) + seg(0xDB, b"\x01" + qt1) + seg(0xC0, sof)
+    out += seg(0xC4, b"\x00" + bytes(16) + b"\x00")  # a Huffman table the packetiser skips
+    if restart:
+        out += seg(0xDD, struct.pack(">H", restart))
+    out += seg(0xDA, bytes([3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0]))
+    return out + (scan if scan is not None else bytes(i % 250 for i in range(3000))) + b"\xff\xd9"
+
+
+def build_adpcm_block(seed: int = 0) -> bytes:
+    """A 516-byte audio block: predictor ``seed``, step index 20, pseudo random codes."""
+    return struct.pack("<hBB", seed, 20, 0) + bytes((i * 37 + seed) & 0xFF for i in range(512))
+
+
 @dataclass
 class FakeCamConfig:
     uid: str = "BH1-FAKE-0001"
@@ -148,6 +177,8 @@ class FakeCamConfig:
     led_off: bool = False
     brightness: int = 50
     contrast: int = 50
+    jpeg: bytes = FAKE_JPEG  # frame content of the live stream
+    audio_period: float = 0.12  # seconds between audio blocks (sent when live mask bit 1 is set)
 
 
 class _Proto(asyncio.DatagramProtocol):
@@ -175,6 +206,7 @@ class FakeCam:
         self.live_mask = 0
         self.frame_id = 0
         self._streamer: asyncio.Task | None = None
+        self._audio: asyncio.Task | None = None
         # Observations for the tests.
         self.logins = 0
         self.passwords: list[bytes] = []
@@ -208,7 +240,7 @@ class FakeCam:
         )
 
     async def stop(self) -> None:
-        for task in (self._streamer, self._pusher):
+        for task in (self._streamer, self._audio, self._pusher):
             if task:
                 task.cancel()
         for p in (self.search, self.session, self.info):
@@ -328,6 +360,11 @@ class FakeCam:
             elif not mask and self._streamer is not None:
                 self._streamer.cancel()
                 self._streamer = None
+            if mask & 2 and self._audio is None:
+                self._audio = asyncio.get_running_loop().create_task(self._stream_audio(proto))
+            elif not mask & 2 and self._audio is not None:
+                self._audio.cancel()
+                self._audio = None
             return
         self.raw_commands.append((rec.cls, rec.sub, rec.payload))
         reply = self.cfg.replies.get((rec.cls, rec.sub))
@@ -401,7 +438,7 @@ class FakeCam:
 
     async def _stream(self, proto) -> None:
         """Send FAKE_JPEG frames, fragmented like the real camera."""
-        payload = FAKE_JPEG + b"\x00" + struct.pack("<I", len(FAKE_JPEG))  # 5-byte trailer
+        payload = self.cfg.jpeg + b"\x00" + struct.pack("<I", len(self.cfg.jpeg))  # 5-byte trailer
         chunk = self.cfg.chunk
         parts = [payload[i : i + chunk] for i in range(0, len(payload), chunk)]
         while True:
@@ -409,6 +446,18 @@ class FakeCam:
             for idx, part in enumerate(parts):
                 body = struct.pack("<IHHHHI", 1, 1, 0, self.frame_id, idx, len(part))
                 if idx == 0:
-                    body += struct.pack("<IIHHI", len(payload), len(parts), 640, 480, 1000)
+                    stamp = 1000 + self.frame_id * 20  # camera ms: 20 ms per frame
+                    body += struct.pack("<IIHHI", len(payload), len(parts), 640, 480, stamp)
                 proto.transport.sendto(build_record(RECORD_MEDIA, body + part), self.client)
             await asyncio.sleep(self.cfg.frame_period)
+
+    async def _stream_audio(self, proto) -> None:
+        """Send one ADPCM block (516 bytes) every ``audio_period`` seconds."""
+        counter = 0
+        while True:
+            counter += 1
+            data = build_adpcm_block(counter)
+            stamp = 1000 + int(counter * self.cfg.audio_period * 1000)  # camera ms
+            body = struct.pack("<IHHIII", 1, 0, 1, counter, len(data), stamp)
+            proto.transport.sendto(build_record(RECORD_MEDIA, body + data), self.client)
+            await asyncio.sleep(self.cfg.audio_period)
