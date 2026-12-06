@@ -1,13 +1,18 @@
-"""Minimal RTSP server for Home Assistant's go2rtc / ffmpeg (loopback only).
+"""Minimal RTSP server for go2rtc / ffmpeg (loopback by default).
 
 It serves the live media of the cameras as RTP/JPEG (payload type 26) and PCMU
 (payload type 0) over RTSP with interleaved TCP transport, which is all that
 go2rtc and ffmpeg need. Security by design:
 
-* the listening socket is bound to ``127.0.0.1``, peers that are not loopback
-  are closed at once,
-* every camera has its own random path token (128 bit); an unknown path gets a
-  ``404`` after a constant time comparison with all tokens,
+* by default the listening socket is bound to ``127.0.0.1`` and peers that are
+  not loopback are closed at once; an :class:`~.access.AccessPolicy` widens
+  this for an external go2rtc (allowed networks, Basic / Digest login),
+* a peer outside the allowed networks is closed before a single byte is read,
+* with a login required every request except ``OPTIONS`` is answered with
+  ``401`` first (also for unknown paths, so a path is never revealed to a
+  client without credentials); repeated failures ban the peer address,
+* every camera has its own path (a random token, 128 bit); an unknown path gets a
+  ``404`` after a constant time comparison with all paths,
 * requests are size and time limited, writes have a timeout, the number of
   clients is limited per camera and in total,
 * the server is one way: nothing a client sends reaches the camera.
@@ -25,11 +30,23 @@ import os
 import re
 import secrets
 import struct
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from ..const import AUTH_NONE
 from ..protocol.audio import ADPCMBlockError, adpcm_block_to_pcmu
 from ..protocol.subscription import AudioItem, MediaSubscription, VideoItem
+from .access import (
+    LOOPBACK_NETWORKS,
+    AccessPolicy,
+    AuthThrottle,
+    challenge,
+    is_authorized,
+    new_nonce,
+    unwrap_peer,
+)
 from .rtp import PcmuPacketizer, RtpJpegPacketizer, UnsupportedJpegError, parse_jpeg
 from .timeline import StreamTimeline
 
@@ -43,14 +60,15 @@ PLAY_TIMEOUT = 15.0  # how long PLAY may take to open the camera session
 MAX_CLIENTS_PER_CAMERA = 4
 MAX_CLIENTS = 16
 RESUBSCRIBE_PAUSES = (1.0, 2.0, 5.0, 10.0, 30.0)  # waits after a lost camera session
+AUTH_FAILURE_DELAY = 1.0  # a wrong login is answered this much later (slows guessing down)
 WARN_EVERY = 100  # a repeated problem (bad JPEG) is logged for every n-th occurrence
 
-_LOOPBACK = ("127.0.0.1", "::1")
 _VIDEO_TRACK, _AUDIO_TRACK = 0, 1
 _TRANSPORT_RE = re.compile(r"interleaved=(\d+)-(\d+)")
 _PUBLIC_METHODS = "OPTIONS, DESCRIBE, SETUP, PLAY, GET_PARAMETER, SET_PARAMETER, TEARDOWN"
 _STATUS_TEXT = {
-    200: "OK", 400: "Bad Request", 404: "Not Found", 405: "Method Not Allowed", 454: "Session Not Found",
+    200: "OK", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found", 405: "Method Not Allowed",
+    454: "Session Not Found",
     455: "Method Not Valid in This State", 453: "Not Enough Bandwidth", 461: "Unsupported Transport",
     503: "Service Unavailable",
 }
@@ -86,6 +104,8 @@ class _Connection:
 
     writer: asyncio.StreamWriter
     token: str | None = None
+    peer: str = ""  # address of the client (for the failed login throttle)
+    nonce: str = field(default_factory=new_nonce)  # Digest nonce, valid for this connection only
     session_id: str = field(default_factory=lambda: secrets.token_hex(6))
     channels: dict[int, int] = field(default_factory=dict)  # track -> interleaved RTP channel
     playing: bool = False
@@ -94,21 +114,39 @@ class _Connection:
 
 
 class RtspServer:
-    """The loopback RTSP server; one instance per Home Assistant."""
+    """An RTSP server. Default: the loopback server shared by Home Assistant (ephemeral port, no login).
 
-    def __init__(self) -> None:
+    An external listener is a second instance with a fixed port and a policy.
+    """
+
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        policy: AccessPolicy | None = None,
+        *,
+        max_clients: int | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._host = host
+        self._wanted_port = port
+        self._policy = policy or AccessPolicy(LOOPBACK_NETWORKS, AUTH_NONE)
+        self._max_clients = max_clients  # None: the module limit MAX_CLIENTS
+        self._throttle = AuthThrottle(clock)
         self._server: asyncio.Server | None = None
         self._sources: dict[str, MediaSource] = {}
-        self._clients: dict[str, int] = {}  # path token -> connected clients
+        self._clients: dict[str, int] = {}  # path -> connected clients
         self._total = 0
         self.port = 0
 
     async def async_start(self) -> None:
-        """Listen on an ephemeral loopback port."""
+        """Listen on the configured address (port 0 = ephemeral); raises OSError when that is impossible."""
         if self._server is None:
-            self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+            self._server = await asyncio.start_server(
+                self._handle, self._host, self._wanted_port, reuse_address=True
+            )
             self.port = self._server.sockets[0].getsockname()[1]
-            _LOGGER.debug("RTSP source server listening on 127.0.0.1:%d", self.port)
+            _LOGGER.debug("RTSP server listening on %s:%d", self._host, self.port)
 
     async def async_stop(self) -> None:
         """Stop listening and close all clients."""
@@ -124,8 +162,13 @@ class RtspServer:
         """True while the server listens."""
         return self._server is not None
 
+    @property
+    def client_count(self) -> int:
+        """Number of connected clients."""
+        return self._total
+
     def register(self, token: str, source: MediaSource) -> None:
-        """Serve the camera under the path ``/<token>``."""
+        """Serve the camera under the path ``/<token>`` (any path string for an external listener)."""
         self._sources[token] = source
 
     def unregister(self, token: str) -> None:
@@ -134,7 +177,7 @@ class RtspServer:
 
     def url_for(self, token: str) -> str:
         """RTSP URL of a registered camera (contains the secret token)."""
-        return f"rtsp://127.0.0.1:{self.port}/{token}"
+        return f"rtsp://{self._host}:{self.port}/{token}"
 
     def _lookup(self, path_token: str) -> str | None:
         """Registered token equal to ``path_token`` (compares against every token)."""
@@ -148,12 +191,12 @@ class RtspServer:
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Serve one client connection until it ends."""
-        peer = writer.get_extra_info("peername")
-        if not peer or peer[0] not in _LOOPBACK or self._total >= MAX_CLIENTS:
-            writer.close()
+        addr = self._admit(writer.get_extra_info("peername"))
+        if addr is None:
+            writer.close()  # nothing is read from a peer that is not admitted
             return
         self._total += 1
-        conn = _Connection(writer)
+        conn = _Connection(writer, peer=str(addr))
         try:
             while True:
                 request = await self._read_request(reader)
@@ -167,6 +210,17 @@ class RtspServer:
             self._total -= 1
             await self._release(conn)
             writer.close()
+
+    def _admit(self, peername: tuple | None) -> str | None:
+        """Peer address when the connection may be served, else None (decided before anything is read)."""
+        addr = unwrap_peer(peername[0]) if peername else None
+        if addr is None or not self._policy.allows(addr):
+            if addr is not None and self._throttle.should_log(str(addr)):
+                _LOGGER.warning("rejected connection from %s (address not allowed)", addr)
+            return None
+        if self._throttle.banned(str(addr)) or self._total >= (self._max_clients or MAX_CLIENTS):
+            return None
+        return str(addr)
 
     async def _read_request(self, reader: asyncio.StreamReader) -> _Request | None:
         """Read one request; skips interleaved RTCP frames (``$``) of the client."""
@@ -209,10 +263,12 @@ class RtspServer:
     async def _dispatch(self, conn: _Connection, req: _Request) -> bool:
         """Answer one request; False closes the connection."""
         cseq = req.headers.get("cseq", "0")
-        token = self._token_of(req.url)
-        if req.method == "OPTIONS":
+        if req.method == "OPTIONS":  # probes need no login and reveal nothing
             await self._reply(conn, cseq, 200, {"Public": _PUBLIC_METHODS})
             return True
+        if not await self._authorize(conn, req, cseq):
+            return not self._throttle.banned(conn.peer)  # a freshly banned peer is disconnected
+        token = self._token_of(req.url)
         if token is None:
             await self._reply(conn, cseq, 404)
             return True
@@ -227,6 +283,17 @@ class RtspServer:
             await self._reply(conn, cseq, 405)
             return True
         return await handler(conn, req, token, cseq)
+
+    async def _authorize(self, conn: _Connection, req: _Request, cseq: str) -> bool:
+        """Check the login of a request; answers ``401`` with a challenge when it is missing or wrong."""
+        header = req.headers.get("authorization")
+        if is_authorized(header, req.method, conn.nonce, self._policy):
+            return True
+        if header:  # credentials were sent and are wrong (a first request without them is normal)
+            self._throttle.failure(conn.peer)
+            await asyncio.sleep(AUTH_FAILURE_DELAY)
+        await self._reply(conn, cseq, 401, {"WWW-Authenticate": challenge(self._policy.auth, conn.nonce)})
+        return False
 
     def _token_of(self, url: str) -> str | None:
         """Registered token addressed by a request URL, None for an unknown path."""

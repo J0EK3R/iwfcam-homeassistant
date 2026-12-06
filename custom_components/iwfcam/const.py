@@ -19,6 +19,35 @@ CONF_STREAM_SOURCE: Final = "stream_source"  # optional RTSP URL, e.g. go2rtc ou
 CONF_BUILTIN_STREAM: Final = "builtin_stream"  # offer the built-in source to HA's go2rtc (default on)
 CONF_IDLE_TIMEOUT: Final = "idle_timeout"  # seconds a session stays open without demand
 
+# Stream for an external go2rtc (a second RTSP listener per camera; off by default).
+CONF_EXTERNAL_ENABLED: Final = "external_enabled"
+CONF_EXTERNAL_LISTEN: Final = "external_listen"  # bind address (IP literal)
+CONF_EXTERNAL_PORT: Final = "external_port"
+CONF_EXTERNAL_ALLOWED: Final = "external_allowed"  # comma / space separated IPs and CIDR networks
+CONF_EXTERNAL_AUTH: Final = "external_auth"  # digest | basic | none
+CONF_EXTERNAL_USERNAME: Final = "external_username"
+CONF_EXTERNAL_PASSWORD: Final = "external_password"  # generated, stored in plain text (Digest needs it)
+CONF_EXTERNAL_SECRET_PATH: Final = "external_secret_path"  # use a random path token instead of /live
+CONF_EXTERNAL_TOKEN: Final = "external_token"  # the generated path token
+CONF_EXTERNAL_REGENERATE: Final = "external_regenerate"  # form only: new password and token
+
+AUTH_DIGEST: Final = "digest"
+AUTH_BASIC: Final = "basic"
+AUTH_NONE: Final = "none"
+AUTH_MODES: Final = (AUTH_DIGEST, AUTH_BASIC, AUTH_NONE)
+
+DEFAULT_EXTERNAL_ENABLED: Final = False
+DEFAULT_EXTERNAL_LISTEN: Final = "127.0.0.1"
+DEFAULT_EXTERNAL_PORT: Final = 8560  # first suggestion; every camera needs its own port
+DEFAULT_EXTERNAL_ALLOWED: Final = "127.0.0.1"
+DEFAULT_EXTERNAL_AUTH: Final = AUTH_DIGEST
+DEFAULT_EXTERNAL_USERNAME: Final = "iwfcam"
+DEFAULT_EXTERNAL_SECRET_PATH: Final = True
+OPEN_STREAM_PATH: Final = "live"  # path when the secret path is switched off
+MIN_EXTERNAL_PORT: Final = 1024
+MAX_EXTERNAL_PORT: Final = 65535
+MIN_EXTERNAL_PASSWORD: Final = 12  # only for a password the user types in
+
 DEFAULT_BUILTIN_STREAM: Final = True
 DEFAULT_IDLE_TIMEOUT: Final = 30
 MIN_IDLE_TIMEOUT: Final = 10
