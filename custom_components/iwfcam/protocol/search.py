@@ -55,7 +55,7 @@ async def resolve_host(host: str) -> str:
     """Return the IPv4 address of ``host``.
 
     An IPv4 literal passes through unchanged; anything else is looked up
-    (for example ``MiniCAM1.fritz.box``). The camera protocol is IPv4 only.
+    (for example ``camera1.local``). The camera protocol is IPv4 only.
     Raises ``OSError`` (``socket.gaierror``) when the name cannot be resolved.
     """
     try:

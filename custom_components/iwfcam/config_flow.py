@@ -88,7 +88,7 @@ async def _async_validate(host: str, password: str | None) -> tuple[CameraInfo, 
 def _entry_title(host: str, uid: str) -> str:
     """Entry title: ``iWFCam <UID>`` for an IP address, ``iWFCam <name>`` for a host name.
 
-    The first label of a host name (``MiniCAM1`` of ``MiniCAM1.fritz.box``) tells
+    The first label of a host name (``camera1`` of ``camera1.local``) tells
     several cameras apart in the UI; the camera's own name is not unique.
     """
     try:

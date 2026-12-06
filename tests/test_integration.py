@@ -437,8 +437,8 @@ async def test_flow_with_host_name_titles_entry(hass: HomeAssistant) -> None:
         "custom_components.iwfcam.config_flow._async_validate", return_value=(INFO, "8888")
     ), patch("custom_components.iwfcam.async_setup_entry", return_value=True):
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {CONF_HOST: "MiniCAM1.fritz.box"}
+            result["flow_id"], {CONF_HOST: "camera1.local"}
         )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["title"] == "iWFCam MiniCAM1"  # first label, tells several cameras apart
-    assert result["data"][CONF_HOST] == "MiniCAM1.fritz.box"
+    assert result["title"] == "iWFCam camera1"  # first label, tells several cameras apart
+    assert result["data"][CONF_HOST] == "camera1.local"

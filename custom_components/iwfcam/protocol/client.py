@@ -265,7 +265,7 @@ class _Session:
             for c in self.collectors:
                 c.append(rec)
             return
-        if (rec.cls, rec.sub) == (CLASS_BATTERY, SUB_BATTERY):
+        if (rec.cls, rec.sub) == (CLASS_BATTERY, SUB_BATTERY) and not self.client.log_private:
             # Pushed every ~2 s: would flood the ring buffer and the debug log.
             self.battery_seen = True
             for c in self.collectors:
@@ -274,7 +274,7 @@ class _Session:
         if rec.cls == CLASS_LIVE and rec.sub == SUB_STREAM_PARAMS:
             self.client.stream_params = rec.payload
         # The Wi-Fi record lists neighbouring WLAN names: log its size only.
-        private = (rec.cls, rec.sub) == (CLASS_WIFI, SUB_WIFI)
+        private = (rec.cls, rec.sub) == (CLASS_WIFI, SUB_WIFI) and not self.client.log_private
         _LOGGER.debug(
             "control record rx type=%d class=0x%x sub=0x%x len=%d payload=%s",
             rec.type, rec.cls, rec.sub, len(rec.payload), "<not logged>" if private else rec.payload.hex(),
@@ -355,16 +355,22 @@ class IWFCamClient:
         broadcast: str = "255.255.255.255",
         idle_timeout: float = DEFAULT_IDLE_TIMEOUT,
         control_log_size: int = 200,
+        log_private: bool = False,
     ) -> None:
         """Create the client.
 
         ``password`` None means "not configured": the factory default ``8888``
         and the empty password are tried (like the bridge does). An explicit
         empty string means the empty password only.
+
+        ``log_private`` keeps the battery push and the full Wi-Fi record (with
+        neighbouring network names) in :attr:`control_log`; only meant for
+        local diagnostic tools, never for Home Assistant.
         """
         if password is not None and len(password.encode()) > MAX_PASSWORD_LEN:
             raise PasswordTooLongError("password longer than 15 bytes")
         self.host = host
+        self.log_private = log_private
         self.uid = uid
         self._password = password
         self._search_port = search_port
@@ -725,7 +731,7 @@ class IWFCamClient:
         only its length is kept.
         """
         length = len(record.payload)
-        if direction == "rx" and (record.cls, record.sub) == (CLASS_WIFI, SUB_WIFI):
+        if direction == "rx" and not self.log_private and (record.cls, record.sub) == (CLASS_WIFI, SUB_WIFI):
             record = ControlRecord(record.type, record.session, record.cls, record.sub, b"", b"")
         self.control_log.append(LoggedControl(time.time(), direction, record, length))
 

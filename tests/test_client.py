@@ -241,3 +241,14 @@ async def test_unresolvable_host_is_camera_not_found() -> None:
     client = IWFCamClient("no-such-camera.invalid", None)
     with pytest.raises(CameraNotFoundError):
         await client.async_search(timeout=1)
+
+
+async def test_log_private_keeps_full_records(status_cam: FakeCam) -> None:
+    """Local diagnostic tools can keep battery pushes and the Wi-Fi payload in the log."""
+    client = _client(status_cam, log_private=True)
+    await client.async_sync_time()
+    await asyncio.sleep(0.3)
+    classes = {(e.record.cls, e.record.sub) for e in client.control_log}
+    assert (0xD, 9) in classes
+    assert any(b"TestNet" in e.record.payload for e in client.control_log)
+    await client.async_close()

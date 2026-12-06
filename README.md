@@ -66,7 +66,7 @@ Settings -> Devices & services -> Add integration -> iWFCam, or:
 
 [![Open your Home Assistant instance and start setting up the iWFCam integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=iwfcam)
 
-- **IP address or host name**: the camera's address, for example `192.168.1.50` or `MiniCAM1.fritz.box`. A host
+- **IP address or host name**: the camera's address, for example `192.168.1.50` or `camera1.local`. A host
   name is looked up on every search, so a changing DHCP address is followed. Leave it empty to search the network by
   broadcast.
 - **Password**: the camera password (at most 15 characters). Leave it empty to try the factory password `8888` and
@@ -83,7 +83,7 @@ Requirements, the same as for the bridge:
 
 Add the integration once per camera. Every camera gets its own config entry (identified by its UID), its own device
 and its own entities; nothing is shared between them. With a host name as address the entry is titled
-`iWFCam <first label of the name>` (for example `iWFCam MiniCAM1`), with an IP address `iWFCam <UID>`.
+`iWFCam <first label of the name>` (for example `iWFCam camera1`), with an IP address `iWFCam <UID>`.
 
 ### Options
 

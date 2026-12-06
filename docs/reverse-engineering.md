@@ -116,7 +116,7 @@ General behaviour:
 | 0x03 | 1 | u8 | PIR wake-up level | guess |
 | 0x04 | 2 | u16 | battery voltage in mV | likely |
 | 0x06 | 2 | u16 | idle time before sleep in s | likely |
-| 0x08 | 4 | u32 | flags: bit 0 sleep mode enabled (matches the camera app setting), bit 2 sleep when the link is idle | likely / guess |
+| 0x08 | 4 | u32 | flags: bit 0 sleep mode enabled, bit 2 sleep when the link is idle | likely / guess |
 | 0x0c | 4 | u32 | wake-up timer | guess |
 | 0x10 | 4 | u32 | wake-up capabilities (bit 1 external power detection) | guess |
 | 0x14 | 4 | u32 | wake-up capabilities 2 | guess |

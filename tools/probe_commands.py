@@ -52,7 +52,7 @@ def printable(data: bytes) -> str:
 
 async def probe(host: str, password: str | None, wait: float, info_port: int = 17900) -> dict:
     """Log in, send every request, return what came back."""
-    client = IWFCamClient(host, password, idle_timeout=120)
+    client = IWFCamClient(host, password, idle_timeout=120, log_private=True)
     result: dict = {"host": host, "requests": []}
     try:
         details = await async_query_device_info(host, port=info_port)  # UDP 17900, no login
