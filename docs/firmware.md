@@ -14,7 +14,8 @@ Assistant over the local network; Home Assistant itself fetches official images 
 
 ## Entities
 
-Per camera (Settings -> Devices & services -> iWFCam -> the camera):
+Per camera (Settings -> Devices & services -> iWFCam -> the camera). Since 0.10.0 all firmware entities live on their own
+"Firmware" device (`<camera> Firmware`), linked under the camera device, so they no longer clutter its Configuration section:
 
 | Entity | What it does |
 | --- | --- |

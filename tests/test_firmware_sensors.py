@@ -14,12 +14,12 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.iwfcam.protocol.firmware import model_token
 
-from .test_firmware import PREFIX, Vendor, firmware_setup, make_image
+from .test_firmware import FW_PREFIX, Vendor, firmware_setup, make_image
 
-INSTALLED = f"sensor.{PREFIX}_firmware_version"
-LATEST = f"sensor.{PREFIX}_latest_official_firmware_version"
-MODEL = f"sensor.{PREFIX}_firmware_model"
-VARIANT = f"sensor.{PREFIX}_firmware_variant"
+INSTALLED = f"sensor.{FW_PREFIX}_firmware_version"
+LATEST = f"sensor.{FW_PREFIX}_latest_official_firmware_version"
+MODEL = f"sensor.{FW_PREFIX}_firmware_model"
+VARIANT = f"sensor.{FW_PREFIX}_firmware_variant"
 
 
 @pytest.mark.parametrize(

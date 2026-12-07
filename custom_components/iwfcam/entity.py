@@ -68,6 +68,24 @@ def _device_info(entry: ConfigEntry) -> DeviceInfo:
     )
 
 
+def _firmware_device_info(entry: ConfigEntry) -> DeviceInfo:
+    """Sub-device holding all firmware entities of one camera.
+
+    Home Assistant device pages only know fixed sections (Controls, Sensors,
+    Configuration, Diagnostic), so the firmware entities get their own device
+    named "<camera> Firmware". ``via_device`` links it under the camera device.
+    """
+    uid = entry.data.get(CONF_UID) or entry.entry_id
+    return DeviceInfo(
+        identifiers={(DOMAIN, f"{uid}_firmware")},
+        via_device=(DOMAIN, uid),  # shown as "connected via" the camera device
+        name=f"{entry.title} Firmware",
+        manufacturer="iWFCam",
+        model="Firmware",
+        sw_version=entry.data.get(CONF_FIRMWARE),  # installed firmware as last read from the camera
+    )
+
+
 class IWFCamEntity(CoordinatorEntity[IWFCamCoordinator]):
     """Common device info, unique id and client state updates."""
 
@@ -134,7 +152,7 @@ class IWFCamFirmwareEntity(CoordinatorEntity[IWFCamFirmwareCoordinator]):
         entry = coordinator.config_entry
         uid = entry.data.get(CONF_UID) or entry.entry_id
         self._attr_unique_id = f"{uid}_{key}"
-        self._attr_device_info = _device_info(entry)
+        self._attr_device_info = _firmware_device_info(entry)
 
     @property
     def available(self) -> bool:

@@ -47,11 +47,14 @@ from .fakecam import FakeCam, FakeCamConfig
 
 UID = "BH1-FAKE-0001"
 PREFIX = "iwfcam_bh1_fake_0001"
-UPDATE = f"update.{PREFIX}_firmware"
-CUSTOM = f"binary_sensor.{PREFIX}_custom_firmware"
-SOURCE = f"select.{PREFIX}_firmware_source"
-FLASH = f"button.{PREFIX}_flash_firmware"
-ARM = f"switch.{PREFIX}_allow_firmware_flashing"
+# Firmware entities live on the "<camera> Firmware" sub-device, so a fresh install
+# derives their entity ids from that device name (existing registry ids are kept).
+FW_PREFIX = f"{PREFIX}_firmware"
+UPDATE = f"update.{FW_PREFIX}_firmware"
+CUSTOM = f"binary_sensor.{FW_PREFIX}_custom_firmware"
+SOURCE = f"select.{FW_PREFIX}_firmware_source"
+FLASH = f"button.{FW_PREFIX}_flash_firmware"
+ARM = f"switch.{FW_PREFIX}_allow_firmware_flashing"
 
 
 def make_image(body: bytes = b"synthetic firmware body" * 20, *, bad_body_crc: bool = False) -> bytes:
@@ -428,3 +431,35 @@ async def test_raw_command_service_refuses_the_flash_command(hass: HomeAssistant
                 return_response=True,
             )
         assert fake.ota_urls == []
+
+
+async def test_firmware_entities_live_on_linked_firmware_device(hass: HomeAssistant, tmp_path: Path) -> None:
+    """All firmware entities sit on the "<uid>_firmware" sub-device, linked under the camera device."""
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+
+    sensors = [
+        f"sensor.{FW_PREFIX}_{n}"
+        for n in ("firmware_version", "latest_official_firmware_version", "firmware_model", "firmware_variant")
+    ]
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())):
+        dev_reg, ent_reg = dr.async_get(hass), er.async_get(hass)
+        camera = dev_reg.async_get_device(identifiers={(DOMAIN, UID)})
+        fw_dev = dev_reg.async_get_device(identifiers={(DOMAIN, f"{UID}_firmware")})
+        assert camera is not None and fw_dev is not None and camera.id != fw_dev.id
+        assert fw_dev.via_device_id == camera.id  # linked under the camera device
+        assert fw_dev.name == f"iWFCam {UID} Firmware"
+        for entity_id in [UPDATE, CUSTOM, SOURCE, ARM, FLASH, *sensors]:
+            assert ent_reg.async_get(entity_id).device_id == fw_dev.id, entity_id
+        # Everything that is not firmware stays on the camera device.
+        on_camera = [e for e in er.async_entries_for_device(ent_reg, camera.id)]
+        assert on_camera, "camera device lost its own entities"
+        assert not any("firmware" in e.entity_id for e in on_camera)
+        assert {e.entity_id for e in er.async_entries_for_device(ent_reg, fw_dev.id)} == {
+            UPDATE,
+            CUSTOM,
+            SOURCE,
+            ARM,
+            FLASH,
+            *sensors,
+        }
