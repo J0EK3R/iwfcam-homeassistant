@@ -18,7 +18,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import IWFCamConfigEntry, IWFCamCoordinator
-from .entity import IWFCamEntity, async_apply_setting
+from .entity import IWFCamEntity, IWFCamFirmwareEntity, async_apply_setting
+from .firmware import IWFCamFirmwareCoordinator
 from .protocol import CameraNotFoundError, LoginError, SettingCommand
 from .protocol.settings import flip_command, mirror_command
 
@@ -33,6 +34,7 @@ async def async_setup_entry(
     async_add_entities(
         [IWFCamSyncTimeButton(coordinator), IWFCamFlipButton(coordinator), IWFCamMirrorButton(coordinator)]
     )
+    async_add_entities([IWFCamFlashButton(entry.runtime_data.firmware)])
 
 
 class IWFCamSyncTimeButton(IWFCamEntity, ButtonEntity):
@@ -81,3 +83,23 @@ class IWFCamMirrorButton(IWFCamToggleButton):
 
     def __init__(self, coordinator: IWFCamCoordinator) -> None:
         super().__init__(coordinator, "mirror_horizontal")
+
+
+class IWFCamFlashButton(IWFCamFirmwareEntity, ButtonEntity):
+    """Flashes the firmware source selected in the "Firmware source" select entity.
+
+    Official = latest official image, restore = the saved stock image, file = the
+    local image of the options. Refused unless the "Allow firmware flashing"
+    switch is on; see :mod:`.firmware` for the risks.
+    """
+
+    _attr_translation_key = "flash_firmware"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:chip"
+
+    def __init__(self, coordinator: IWFCamFirmwareCoordinator) -> None:
+        super().__init__(coordinator, "flash_firmware")
+
+    async def async_press(self) -> None:
+        """Flash the selected source (errors surface as Home Assistant errors)."""
+        await self.coordinator.async_flash(self.coordinator.source)

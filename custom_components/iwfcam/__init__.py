@@ -51,7 +51,9 @@ from .coordinator import (
     async_register_device,
     sleep_issue_id,
 )
+from .firmware import IWFCamFirmwareCoordinator, remove_restore_image
 from .protocol import IWFCamClient, LoginError, is_blocked_command, is_credential_command, resolve_host
+from .protocol.firmware import CLASS_DEVICE, SUB_OTA_TRIGGER
 from .stream.manager import (
     async_acquire_server,
     async_release_server,
@@ -69,8 +71,10 @@ PLATFORMS: list[Platform] = [
     Platform.BUTTON,
     Platform.CAMERA,
     Platform.NUMBER,
+    Platform.SELECT,
     Platform.SENSOR,
     Platform.SWITCH,
+    Platform.UPDATE,
 ]
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -109,6 +113,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="invalid_payload"
             ) from err
+        if (call.data[ATTR_CLASS], call.data[ATTR_SUB]) == (CLASS_DEVICE, SUB_OTA_TRIGGER):
+            # The firmware flash goes through the update entities behind their confirmation switch.
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="flash_command")
         if is_blocked_command(call.data[ATTR_CLASS], call.data[ATTR_SUB]):
             # Class 0x22 / sub 5 puts the camera to sleep; it then cannot be reached.
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="blocked_command")
@@ -176,11 +183,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
     # only makes these entities unavailable, it does not fail the setup.
     status_coordinator = IWFCamStatusCoordinator(hass, entry, client)
     await status_coordinator.async_refresh()
+    # Installed vs latest official firmware; an unreachable update service is no error.
+    firmware = IWFCamFirmwareCoordinator(hass, entry, client, coordinator)
+    await firmware.async_refresh()
     ensure_external_secrets(hass, entry)  # before the options are snapshotted below
     entry.runtime_data = IWFCamData(
         client=client,
         coordinator=coordinator,
         status_coordinator=status_coordinator,
+        firmware=firmware,
         options=dict(entry.options),
         stream_server=await _async_start_stream_source(hass, entry, client),
         external_server=await async_start_external(hass, entry, client),
@@ -212,6 +223,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> b
         # The sleep mode repair issue belongs to the loaded entry.
         ir.async_delete_issue(hass, DOMAIN, sleep_issue_id(entry))
     return unloaded
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> None:
+    """Delete the saved restore image of a removed camera."""
+    await hass.async_add_executor_job(remove_restore_image, hass, entry.entry_id)
 
 
 async def _async_start_stream_source(

@@ -1,0 +1,90 @@
+# Firmware update and restore
+
+The integration can show which firmware the camera runs, which is the **latest official** firmware, and flash an
+official image, a saved stock image or an image of your own. The camera is told to download the image from Home
+Assistant over the local network; Home Assistant itself fetches official images from the vendor's update service
+(this is the only internet access of the integration, and only for this feature).
+
+> **WARNING - unvalidated on real hardware, brick risk.**
+> The flash command was reconstructed from static firmware analysis and has been exercised **only** against a
+> simulator, never against a real camera. There is no A/B partition: a bad flash can only be recovered over the
+> camera's hardware UART. The camera accepts any package whose RBL checksums are internally consistent, so it cannot
+> tell a good image from a wrong one. **Flashing is entirely at your own risk.** Do it only with a camera you can
+> afford to open, and supervise it.
+
+## Entities
+
+Per camera (Settings -> Devices & services -> iWFCam -> the camera):
+
+| Entity | What it does |
+| --- | --- |
+| Firmware (update) | Installed version (read from the camera) next to the latest official version, with the release note when the update service sends one. **Install** flashes the latest official image. |
+| Custom firmware (binary sensor, diagnostic) | On when the model string the camera reports has a middle token other than `A`, see below. |
+| Firmware source (select, config) | Which source the **Flash firmware** button uses: `official`, `restore` or `file`. |
+| Flash firmware (button, config) | Flashes the selected source. |
+| Allow firmware flashing (switch, config) | The confirmation. Off by default; **Install** and **Flash firmware** are refused until it is on, and it switches itself off after every flash attempt (successful or not). |
+
+## Check the firmware
+
+The Firmware entity looks up the latest official version every 6 hours. It shows `installed_version`, `latest_version` and the
+release note. When the update service cannot be reached the installed version stays visible and the latest version is
+`unknown`; this is no error.
+
+## Update to the latest official firmware
+
+1. Switch on **Allow firmware flashing** (this is the confirmation that you accept the warning above).
+2. Press **Install** on the Firmware entity (or select `official` and press **Flash firmware**).
+
+Home Assistant downloads the image, checks it with the camera's own download-time checks (header CRC, length, body
+CRC), keeps a copy as the **restore image**, serves it on the local network and sends the camera the trigger with
+the download address. The step waits until the camera has fetched the image (at most two minutes). Whether the
+camera accepts and applies it is not reported back; it reboots by itself. The versions are read again about two
+minutes later.
+
+Home Assistant must be reachable from the camera on the local network (the image is served on a temporary port that
+is closed again afterwards).
+
+## Restore the stock firmware
+
+The restore image is the latest verified official image Home Assistant ever downloaded for this camera (each newer
+download replaces it). It is kept in `<config>/iwfcam_firmware/` and removed when the camera is removed. Never put
+firmware into a repository or share it: it belongs to the vendor.
+
+1. Select `restore` in **Firmware source**.
+2. Switch on **Allow firmware flashing**, press **Flash firmware**.
+
+If there is no restore image yet, the button fails with a message. Do an official update at least once **before**
+flashing a custom image. If the camera already runs the latest official version the update service has nothing
+newer to offer, so no restore image can be downloaded then (see the limitation below).
+
+## Flash an image of your own
+
+Home Assistant cannot browse the host's files, so the path is set in the options: Settings -> Devices & services ->
+iWFCam -> Configure -> **Firmware: local image**. The path must be inside one of Home Assistant's allowed
+directories (the config directory, or `allowlist_external_dirs`), for example `/config/iwfcam/custom.bin`. In the
+Home Assistant OS, place the file with the file editor or Samba.
+
+Then select `file` in **Firmware source**, switch on **Allow firmware flashing** and press **Flash firmware**. The
+image is checked like an official one before anything is sent; an image with wrong checksums is refused.
+
+## Custom firmware indicator
+
+A stock camera reports a model string such as `1.5.12 A BH&C`: `<version> <middle token> <model>`. Patched images
+change the middle token (for example `1.5.12 B BH&C`). The **Custom firmware** binary sensor is on whenever the middle
+token is not `A`; no particular letter is treated as "ours". Its state is `unknown` when the
+model string has no middle token. The sensor and the Firmware entity both carry the model string as the attribute
+`model`.
+
+## Limitation: latest official only
+
+The vendor update service answers with the **single latest** upgrade for the version it is asked about. It has no
+list of releases, so Home Assistant can show and install "the latest official firmware", not pick an older
+version. To get back to a stock image after flashing something else, use the restore image saved earlier.
+
+## Related
+
+The same functions exist in the command line tool [iwfcam-bridge](https://github.com/J0EK3R/iwfcam-bridge) (`fw check`,
+`fw update`, `fw restore`); the integration ports that code and does not need the bridge.
+
+The raw command service refuses the flash command: flashing is only possible through the entities above, behind the
+confirmation switch.

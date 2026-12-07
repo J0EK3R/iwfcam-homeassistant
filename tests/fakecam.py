@@ -156,6 +156,8 @@ def build_adpcm_block(seed: int = 0) -> bytes:
 class FakeCamConfig:
     uid: str = "BH1-FAKE-0001"
     password: str = "secret"
+    # Model string reported on UDP 17900 (at most 16 bytes; the real camera ends it with a comma).
+    model: bytes = b"1.5.12 A BH&C,"
     accept_hashed: bool = True
     accept_plain: bool = True
     frame_period: float = 0.02
@@ -222,6 +224,7 @@ class FakeCam:
         self.live_masks: list[int] = []
         self.ack_items = 0
         self.raw_commands: list[tuple[int, int, bytes]] = []
+        self.ota_urls: list[str] = []  # download URLs of the OTA triggers (0x1a / 3) received
         self.logouts = 0
         self.status_requests: list[tuple[int, int]] = []  # status reads received
         self.received: list[tuple[int, int, bytes]] = []  # settings commands received
@@ -277,7 +280,7 @@ class FakeCam:
         rec[0x14:0x18] = bytes([127, 0, 0, 1])
         rec[0x18:0x1C] = bytes([255, 255, 255, 0])
         rec[0x24:0x2A] = self.mac
-        rec[0x2C:0x3A] = b"1.5.12 A BH&C,"
+        rec[0x2C:0x3C] = self.cfg.model.ljust(16, b"\x00")
         uid = self.cfg.uid.encode()
         rec[0xBC : 0xBC + len(uid)] = uid
         proto.transport.sendto(bytes(rec), addr)
@@ -359,6 +362,11 @@ class FakeCam:
             raise AssertionError("the fake camera received 0x22 / 5 (request sleep)")
         if rec.cls == 0x12 and rec.sub == 1:
             self._on_password_change(proto, rec, addr)
+            return
+        if (rec.cls, rec.sub) == (0x1A, 3):
+            # OTA trigger: remember the URL (NUL terminated at payload offset 0) and acknowledge.
+            self.ota_urls.append(rec.payload.split(b"\x00")[0].decode("ascii"))
+            self._send_control(proto, 0x1A, 0, b"", RECORD_CONTROL_RESPONSE)
             return
         if self._is_setting(rec.cls, rec.sub):
             self._on_setting(proto, rec, addr)

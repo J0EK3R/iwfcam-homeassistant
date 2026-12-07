@@ -48,6 +48,7 @@
         "description": "What do you want to change?",
         "menu_options": {
           "settings": "Stream and session",
+          "firmware": "Firmware: local image",
           "password": "Change camera password"
         }
       },
@@ -97,6 +98,16 @@
         "data_description": {
           "new_password": "1 to 15 printable ASCII characters (no leading or trailing space)."
         }
+      },
+      "firmware": {
+        "title": "Local firmware image",
+        "description": "Path of a firmware image on this Home Assistant host for the source \"file\" of the Flash firmware button, for example /config/iwfcam/custom.bin. Only paths inside Home Assistant's allowed directories are accepted (the config directory is). Flashing is unvalidated on real hardware, can brick the camera and is at your own risk.",
+        "data": {
+          "firmware_file": "Image file path"
+        },
+        "data_description": {
+          "firmware_file": "Leave empty to clear."
+        }
       }
     },
     "error": {
@@ -116,7 +127,8 @@
       "cannot_connect": "The camera does not answer. The password was not changed.",
       "sessions_full": "All 8 session slots of the camera are in use. Try again in a minute.",
       "invalid_auth": "The camera rejected the stored password.",
-      "unknown": "Unexpected error."
+      "unknown": "Unexpected error.",
+      "firmware_path_not_allowed": "This path is not inside Home Assistant's allowed directories."
     },
     "abort": {
       "entry_not_loaded": "The camera is not loaded. The password can only be changed while the camera is connected.",
@@ -135,6 +147,9 @@
       },
       "mirror_horizontal": {
         "name": "Mirror horizontal"
+      },
+      "flash_firmware": {
+        "name": "Flash firmware"
       }
     },
     "sensor": {
@@ -168,6 +183,9 @@
       },
       "sleep_mode": {
         "name": "Sleep mode"
+      },
+      "custom_firmware": {
+        "name": "Custom firmware"
       }
     },
     "switch": {
@@ -176,6 +194,9 @@
       },
       "status_led": {
         "name": "Status LED"
+      },
+      "firmware_flash_armed": {
+        "name": "Allow firmware flashing"
       }
     },
     "number": {
@@ -184,6 +205,21 @@
       },
       "contrast": {
         "name": "Contrast"
+      }
+    },
+    "select": {
+      "firmware_source": {
+        "name": "Firmware source",
+        "state": {
+          "official": "Latest official",
+          "restore": "Saved stock image (restore)",
+          "file": "Local image file"
+        }
+      }
+    },
+    "update": {
+      "firmware": {
+        "name": "Firmware"
       }
     }
   },
@@ -208,6 +244,36 @@
     },
     "credential_command": {
       "message": "Passwords can only be changed in the integration options, not with this service."
+    },
+    "firmware_not_armed": {
+      "message": "Flashing is not allowed. Switch on \"Allow firmware flashing\" first; it switches itself off after every flash attempt. Flashing is unvalidated on real hardware, can brick the camera and is at your own risk."
+    },
+    "firmware_busy": {
+      "message": "A firmware flash is already running."
+    },
+    "firmware_no_update": {
+      "message": "The update service offers no newer official firmware than the installed one."
+    },
+    "firmware_no_restore": {
+      "message": "There is no saved stock image yet. Install an official update once; the downloaded image is kept as the restore image."
+    },
+    "firmware_no_file": {
+      "message": "No readable local firmware image is configured. Set the image file path in the options (Firmware: local image)."
+    },
+    "firmware_path_not_allowed": {
+      "message": "The firmware path {path} is not inside Home Assistant's allowed directories."
+    },
+    "firmware_no_route": {
+      "message": "No local network address towards the camera was found."
+    },
+    "firmware_not_fetched": {
+      "message": "The camera acknowledged the command but did not download the image in time. Its state is unknown."
+    },
+    "firmware_failed": {
+      "message": "Firmware operation failed: {error}"
+    },
+    "flash_command": {
+      "message": "The firmware flash command cannot be sent here. Use the firmware entities of the camera."
     }
   },
   "issues": {

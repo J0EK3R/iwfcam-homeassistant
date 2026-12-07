@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
@@ -50,6 +51,9 @@ from .protocol import (
 from .protocol.info import DeviceDetails, async_query_device_info
 from .stream.rtsp import RtspServer
 
+if TYPE_CHECKING:  # only for the annotation: firmware.py imports this module
+    from .firmware import IWFCamFirmwareCoordinator
+
 _LOGGER = logging.getLogger(__name__)
 
 # Timeout of the device info query (UDP 17900), seconds.
@@ -63,6 +67,7 @@ class IWFCamData:
     client: IWFCamClient
     coordinator: IWFCamCoordinator
     status_coordinator: IWFCamStatusCoordinator
+    firmware: IWFCamFirmwareCoordinator
     options: dict  # options at setup time; a change of them reloads the entry
     stream_server: RtspServer | None = None  # shared server, set while the built-in source is on
     external_server: RtspServer | None = None  # own listener of the external go2rtc stream, when enabled and bound

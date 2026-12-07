@@ -18,7 +18,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import IWFCamConfigEntry, IWFCamStatusCoordinator
-from .entity import IWFCamStatusEntity, async_apply_setting
+from .entity import IWFCamFirmwareEntity, IWFCamStatusEntity, async_apply_setting
+from .firmware import IWFCamFirmwareCoordinator
 from .protocol import SettingCommand
 from .protocol.settings import night_vision_command, status_led_command
 
@@ -31,6 +32,7 @@ async def async_setup_entry(
     """Add the two switches of one camera."""
     coordinator = entry.runtime_data.status_coordinator
     async_add_entities([IWFCamNightVisionSwitch(coordinator), IWFCamStatusLedSwitch(coordinator)])
+    async_add_entities([IWFCamFirmwareArmSwitch(entry.runtime_data.firmware)])
 
 
 class IWFCamSettingSwitch(IWFCamStatusEntity, SwitchEntity):
@@ -92,3 +94,33 @@ class IWFCamStatusLedSwitch(IWFCamSettingSwitch):
     def __init__(self, coordinator: IWFCamStatusCoordinator) -> None:
         super().__init__(coordinator, "status_led")
 
+
+
+class IWFCamFirmwareArmSwitch(IWFCamFirmwareEntity, SwitchEntity):
+    """Confirmation for flashing: off by default and switched off again after every flash attempt.
+
+    Flashing is unvalidated on real hardware and can brick the camera, so the
+    update entity and the flash button refuse to work until this switch is on.
+    """
+
+    _attr_translation_key = "firmware_flash_armed"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:alert-octagon"
+
+    def __init__(self, coordinator: IWFCamFirmwareCoordinator) -> None:
+        super().__init__(coordinator, "firmware_flash_armed")
+
+    @property
+    def is_on(self) -> bool:
+        """True while flashing is armed."""
+        return self.coordinator.armed
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Arm flashing (the user confirms the risk)."""
+        self.coordinator.armed = True
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Disarm flashing."""
+        self.coordinator.armed = False
+        self.async_write_ha_state()

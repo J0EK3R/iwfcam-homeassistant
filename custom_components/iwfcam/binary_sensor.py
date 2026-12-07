@@ -17,7 +17,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import IWFCamConfigEntry, IWFCamCoordinator, IWFCamStatusCoordinator, sleep_issue_id
-from .entity import IWFCamEntity, IWFCamStatusEntity
+from .entity import IWFCamEntity, IWFCamFirmwareEntity, IWFCamStatusEntity
+from .firmware import IWFCamFirmwareCoordinator
 from .protocol import CameraStatus
 
 
@@ -52,6 +53,7 @@ async def async_setup_entry(
 ) -> None:
     """Add the connectivity sensor and the status binary sensors."""
     async_add_entities([IWFCamConnectivity(entry.runtime_data.coordinator)])
+    async_add_entities([IWFCamCustomFirmware(entry.runtime_data.firmware)])
     status_coordinator = entry.runtime_data.status_coordinator
     async_add_entities(
         IWFCamSleepModeSensor(status_coordinator, desc)
@@ -82,6 +84,31 @@ class IWFCamConnectivity(IWFCamEntity, BinarySensorEntity):
     def is_on(self) -> bool:
         """True when the last search succeeded or a session is open."""
         return self.coordinator.last_update_success or self.client.connected
+
+
+class IWFCamCustomFirmware(IWFCamFirmwareEntity, BinarySensorEntity):
+    """On when the camera runs a patched (non-stock) firmware.
+
+    Patched images report the model string with another middle token, e.g.
+    ``1.5.12 B BH&C`` instead of ``1.5.12 A BH&C``. No particular letter is
+    treated as "ours": anything other than the stock token ``A`` counts.
+    """
+
+    _attr_translation_key = "custom_firmware"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: IWFCamFirmwareCoordinator) -> None:
+        super().__init__(coordinator, "custom_firmware")
+
+    @property
+    def is_on(self) -> bool | None:
+        """True for a non-stock model token, None while the model string is unknown."""
+        return self.coordinator.data.custom if self.coordinator.data else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str | None]:
+        """The model string the decision is based on."""
+        return {"model": self.coordinator.data.model if self.coordinator.data else None}
 
 
 class IWFCamStatusBinarySensor(IWFCamStatusEntity, BinarySensorEntity):

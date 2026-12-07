@@ -1,0 +1,422 @@
+"""Firmware update / restore: pure helpers, vendor query client and the Home Assistant entities.
+
+Nothing here contacts a real camera or the real vendor server: the camera is the
+in-process ``FakeCam`` and the update service is a mock aiohttp server on
+127.0.0.1. The "firmware" is a tiny synthetic image with valid RBL CRC fields.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import binascii
+import struct
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
+from unittest.mock import patch
+
+import aiohttp
+import pytest
+from aiohttp import web
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_HOST, CONF_PASSWORD
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.iwfcam.const import CONF_FIRMWARE_FILE, CONF_UID, DOMAIN
+from custom_components.iwfcam.protocol import IWFCamClient
+from custom_components.iwfcam.protocol.firmware import (
+    FirmwareError,
+    UpdateParams,
+    async_download,
+    async_query_latest,
+    build_ota_trigger_payload,
+    format_version,
+    installed_version,
+    is_custom_model,
+    parse_model,
+    parse_version,
+    verify_rbl,
+)
+from custom_components.iwfcam.protocol.info import async_query_device_info
+
+from .fakecam import FakeCam, FakeCamConfig
+
+UID = "BH1-FAKE-0001"
+PREFIX = "iwfcam_bh1_fake_0001"
+UPDATE = f"update.{PREFIX}_firmware"
+CUSTOM = f"binary_sensor.{PREFIX}_custom_firmware"
+SOURCE = f"select.{PREFIX}_firmware_source"
+FLASH = f"button.{PREFIX}_flash_firmware"
+ARM = f"switch.{PREFIX}_allow_firmware_flashing"
+
+
+def make_image(body: bytes = b"synthetic firmware body" * 20, *, bad_body_crc: bool = False) -> bytes:
+    """A synthetic RBL image: 96 byte header with valid CRC fields followed by ``body``."""
+    header = bytearray(96)
+    header[0:4] = b"RBL\x00"
+    struct.pack_into("<I", header, 76, binascii.crc32(body) ^ (1 if bad_body_crc else 0))
+    struct.pack_into("<I", header, 88, len(body))
+    struct.pack_into("<I", header, 92, binascii.crc32(bytes(header[:92])))
+    return bytes(header) + body
+
+
+# ------------------------------------------------------------------ pure helpers
+
+
+def test_version_packing() -> None:
+    assert parse_version("1.5.12") == 0x01050C00 == 17107968
+    assert parse_version("1.5.12.2") == 0x01050C02
+    assert parse_version("1.5") == 0x01050000
+    assert format_version(0x01050C00) == "1.5.12"
+    assert format_version(0x01050C02) == "1.5.12.2"
+    with pytest.raises(FirmwareError):
+        parse_version("x.y")
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("1.5.12 A BH&C", UpdateParams(99, "bk30w_unk_BH", 17107968)),
+        ("1.5.12 B BH&C,", UpdateParams(99, "bk30w_unk_BH", 17107968)),  # custom token: same family
+        ("1.5.12 A B9XY", UpdateParams(101, "ipc_bk30w_b9", 17107968)),
+        ("1.5.12", UpdateParams(100, "ipc_bk30w_comm", 17107968)),
+    ],
+)
+def test_parse_model(model: str, expected: UpdateParams) -> None:
+    assert parse_model(model) == expected
+
+
+def test_installed_version_ignores_the_tail() -> None:
+    assert installed_version("1.5.12 B BH&C,") == "1.5.12"
+
+
+@pytest.mark.parametrize(
+    ("model", "custom"),
+    [
+        ("1.5.12 A BH&C", False),
+        ("1.5.12 B BH&C", True),
+        ("1.5.12 Z BH&C,", True),  # no letter is hardcoded as "ours": anything but A counts
+        ("1.5.12", None),  # no middle token: unknown
+        ("1.5.12 BH&C", None),
+    ],
+)
+def test_custom_firmware_flag(model: str, custom: bool | None) -> None:
+    assert is_custom_model(model) is custom
+
+
+def test_verify_rbl() -> None:
+    verify_rbl(make_image())
+    with pytest.raises(FirmwareError, match="body CRC"):
+        verify_rbl(make_image(bad_body_crc=True))
+    with pytest.raises(FirmwareError, match="shorter"):
+        verify_rbl(b"RBL")
+    with pytest.raises(FirmwareError, match="length"):
+        verify_rbl(make_image() + b"x")  # trailing byte: length field no longer matches
+
+
+def test_ota_trigger_payload() -> None:
+    payload = build_ota_trigger_payload("http://192.0.2.1:8000/firmware.bin")
+    assert len(payload) == 0xCC
+    assert payload.startswith(b"http://192.0.2.1:8000/firmware.bin\x00")
+    assert payload.rstrip(b"\x00") == b"http://192.0.2.1:8000/firmware.bin"
+    with pytest.raises(FirmwareError, match="too long"):
+        build_ota_trigger_payload("http://" + "a" * 200)
+
+
+# ------------------------------------------------------------------ mock update service
+
+
+@dataclass
+class Vendor:
+    """Mock vendor update service: answers the query and serves one image."""
+
+    image: bytes
+    offer: dict | None = field(default_factory=lambda: {
+        "Id": 7, "UpkVerCode": 0x01050E00, "FileOriginName": "stock.bin",
+        "UpkMemo": "Bug fixes", "ReleaseTime": "2026-01-01",
+    })
+    status: int = 200  # HTTP status of the query (500 = service down)
+    queries: list[dict] = field(default_factory=list)
+    hosts: list[str] = field(default_factory=list)
+    url: str = ""
+
+    async def query(self, request: web.Request) -> web.Response:
+        self.queries.append(dict(request.query))
+        self.hosts.append(request.headers["Host"])
+        if self.status != 200:
+            return web.Response(status=self.status)
+        if self.offer is None:
+            return web.json_response({"statusCode": 204})
+        return web.json_response({"statusCode": 200, "data": self.offer})
+
+    async def download(self, request: web.Request) -> web.Response:
+        return web.Response(body=self.image)
+
+
+@asynccontextmanager
+async def vendor_server(vendor: Vendor) -> AsyncIterator[Vendor]:
+    """Run ``vendor`` on an ephemeral 127.0.0.1 port; ``vendor.url`` is its base URL."""
+    app = web.Application()
+    app.router.add_get("/upk/queryUpgrade", vendor.query)
+    app.router.add_get("/upk/download", vendor.download)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    vendor.url = f"http://127.0.0.1:{runner.addresses[0][1]}"
+    try:
+        yield vendor
+    finally:
+        await runner.cleanup()
+
+
+async def test_vendor_client_query_and_download() -> None:
+    image = make_image()
+    async with vendor_server(Vendor(image)) as vendor, aiohttp.ClientSession() as session:
+        params = parse_model("1.5.12 A BH&C")
+        offer = await async_query_latest(session, params, vendor.url)
+        assert offer is not None and offer.version == "1.5.14" and offer.memo == "Bug fixes"
+        # The model tag is cut at '&'; the Host header is the host without the port.
+        assert vendor.queries[0] == {
+            "UPKType": "99", "UPKTypeString": "bk30w_unk_BH", "CurrVer": "17107968", "lng": "en",
+        }
+        assert vendor.hosts == ["127.0.0.1"]
+        assert await async_download(session, params, offer, vendor.url) == image
+
+        vendor.offer = None  # 204: nothing newer
+        assert await async_query_latest(session, params, vendor.url) is None
+        vendor.status = 500
+        with pytest.raises(FirmwareError):
+            await async_query_latest(session, params, vendor.url)
+
+
+async def test_vendor_client_rejects_a_corrupt_download() -> None:
+    vendor = Vendor(make_image(bad_body_crc=True))
+    async with vendor_server(vendor), aiohttp.ClientSession() as session:
+        params = parse_model("1.5.12 A BH&C")
+        offer = await async_query_latest(session, params, vendor.url)
+        assert offer is not None
+        with pytest.raises(FirmwareError, match="CRC"):
+            await async_download(session, params, offer, vendor.url)
+
+
+# ------------------------------------------------------------------ Home Assistant entities
+
+
+@asynccontextmanager
+async def firmware_setup(
+    hass: HomeAssistant,
+    tmp_path: Path,
+    vendor: Vendor,
+    *,
+    model: bytes = b"1.5.12 A BH&C,",
+    options: dict | None = None,
+) -> AsyncIterator[tuple[FakeCam, MockConfigEntry]]:
+    """Set up the integration against a FakeCam and the mock vendor; yields (camera, entry)."""
+    fake = FakeCam(FakeCamConfig(model=model))
+    await fake.start()
+    hass.config.config_dir = str(tmp_path)  # restore images go below the test's temp dir
+    hass.config.allowlist_external_dirs.add(str(tmp_path))
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=f"iWFCam {UID}",
+        unique_id=UID,
+        data={CONF_HOST: "127.0.0.1", CONF_PASSWORD: "secret", CONF_UID: UID},
+        options=options or {},
+    )
+    entry.add_to_hass(hass)
+    client_cls = partial(IWFCamClient, search_port=fake.search_port, broadcast="127.0.0.1")
+    info_fn = partial(async_query_device_info, port=fake.info_port)
+    async with vendor_server(vendor):
+        try:
+            with (
+                patch("custom_components.iwfcam.IWFCamClient", client_cls),
+                patch("custom_components.iwfcam.coordinator.async_query_device_info", info_fn),
+                patch("custom_components.iwfcam.async_query_device_info", info_fn),
+                patch("custom_components.iwfcam.firmware.UPDATE_URL", vendor.url),
+                patch("custom_components.iwfcam.firmware.OTA_SERVE_SECONDS", 3.0),
+                patch("custom_components.iwfcam.firmware.OTA_GRACE_SECONDS", 0.05),
+            ):
+                assert await hass.config_entries.async_setup(entry.entry_id)
+                await hass.async_block_till_done()
+                yield fake, entry
+        finally:
+            if entry.state is ConfigEntryState.LOADED:
+                await hass.config_entries.async_unload(entry.entry_id)
+            await fake.stop()
+
+
+async def camera_fetch(fake: FakeCam, got: list[bytes]) -> None:
+    """Play the camera's side of an OTA: wait for the trigger, then download the announced URL."""
+    for _ in range(300):
+        if fake.ota_urls:
+            async with aiohttp.ClientSession() as session, session.get(fake.ota_urls[0]) as resp:
+                got.append(await resp.read())
+            return
+        await asyncio.sleep(0.02)
+
+
+async def flash(hass: HomeAssistant, fake: FakeCam, service_call) -> bytes | None:
+    """Run ``service_call`` while the fake camera fetches the image; returns what it downloaded."""
+    got: list[bytes] = []
+    fetcher = asyncio.create_task(camera_fetch(fake, got))
+    try:
+        await service_call
+    finally:
+        await fetcher
+    return got[0] if got else None
+
+
+async def arm(hass: HomeAssistant) -> None:
+    """Switch the confirmation switch on."""
+    await hass.services.async_call("switch", "turn_on", {"entity_id": ARM}, blocking=True)
+
+
+async def test_update_entity_shows_installed_and_latest(hass: HomeAssistant, tmp_path: Path) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())):
+        state = hass.states.get(UPDATE)
+        assert state.state == "on"  # newer official firmware available
+        assert state.attributes["installed_version"] == "1.5.12"
+        assert state.attributes["latest_version"] == "1.5.14"
+        assert state.attributes["release_summary"] == "Bug fixes"
+        assert state.attributes["custom_firmware"] is False
+        assert state.attributes["model"] == "1.5.12 A BH&C"
+        assert hass.states.get(ARM).state == "off"  # flashing is not armed by default
+
+
+async def test_update_entity_up_to_date(hass: HomeAssistant, tmp_path: Path) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image(), offer=None)):
+        state = hass.states.get(UPDATE)
+        assert state.state == "off"
+        assert state.attributes["installed_version"] == state.attributes["latest_version"] == "1.5.12"
+
+
+async def test_update_entity_service_down(hass: HomeAssistant, tmp_path: Path) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image(), status=500)):
+        state = hass.states.get(UPDATE)
+        assert state.attributes["installed_version"] == "1.5.12"  # still known
+        assert state.attributes["latest_version"] is None  # service unreachable: unknown, no error
+        assert state.state == "unknown"
+
+
+@pytest.mark.parametrize(("model", "expected"), [(b"1.5.12 A BH&C,", "off"), (b"1.5.12 B BH&C,", "on")])
+async def test_custom_firmware_indicator(hass: HomeAssistant, tmp_path: Path, model: bytes, expected: str) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image()), model=model):
+        assert hass.states.get(CUSTOM).state == expected
+        assert hass.states.get(CUSTOM).attributes["model"] == model.decode().rstrip(",")
+        assert hass.states.get(UPDATE).attributes["custom_firmware"] is (expected == "on")
+
+
+async def test_install_is_refused_until_armed(hass: HomeAssistant, tmp_path: Path) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (fake, _):
+        with pytest.raises(HomeAssistantError):
+            await hass.services.async_call("update", "install", {"entity_id": UPDATE}, blocking=True)
+        with pytest.raises(HomeAssistantError):
+            await hass.services.async_call("button", "press", {"entity_id": FLASH}, blocking=True)
+        assert fake.ota_urls == []  # nothing was sent to the camera
+
+
+async def test_install_official_flashes_and_keeps_a_restore_image(hass: HomeAssistant, tmp_path: Path) -> None:
+    image = make_image()
+    async with firmware_setup(hass, tmp_path, Vendor(image)) as (fake, entry):
+        await arm(hass)
+        downloaded = await flash(
+            hass, fake, hass.services.async_call("update", "install", {"entity_id": UPDATE}, blocking=True)
+        )
+        assert downloaded == image  # the camera fetched exactly the verified official image
+        assert len(fake.ota_urls) == 1 and fake.ota_urls[0].endswith("/firmware.bin")
+        assert hass.states.get(ARM).state == "off"  # the confirmation is used up
+        # The official download was saved as the restore image.
+        assert entry.runtime_data.firmware.restore_path().read_bytes() == image
+
+
+async def test_sources_route_correctly(hass: HomeAssistant, tmp_path: Path) -> None:
+    official = make_image(b"official" * 30)
+    restore = make_image(b"restore" * 30)
+    own = make_image(b"own image" * 30)
+    own_path = tmp_path / "custom.bin"
+    own_path.write_bytes(own)
+    options = {CONF_FIRMWARE_FILE: str(own_path)}
+    async with firmware_setup(hass, tmp_path, Vendor(official), options=options) as (fake, entry):
+        entry.runtime_data.firmware.restore_path().parent.mkdir(parents=True)
+        entry.runtime_data.firmware.restore_path().write_bytes(restore)
+
+        async def press(source: str) -> bytes | None:
+            fake.ota_urls.clear()
+            await hass.services.async_call(
+                "select", "select_option", {"entity_id": SOURCE, "option": source}, blocking=True
+            )
+            await arm(hass)
+            return await flash(
+                hass, fake, hass.services.async_call("button", "press", {"entity_id": FLASH}, blocking=True)
+            )
+
+        assert hass.states.get(SOURCE).state == "official"  # default
+        assert await press("restore") == restore
+        assert await press("file") == own
+        assert await press("official") == official
+
+
+async def test_bad_sources_are_refused_without_sending_anything(hass: HomeAssistant, tmp_path: Path) -> None:
+    bad = tmp_path / "bad.bin"
+    bad.write_bytes(make_image(bad_body_crc=True))
+    options = {CONF_FIRMWARE_FILE: str(bad)}
+    async with firmware_setup(hass, tmp_path, Vendor(make_image()), options=options) as (fake, _):
+        for source in ("restore", "file"):  # no restore image yet / image with a wrong CRC
+            await hass.services.async_call(
+                "select", "select_option", {"entity_id": SOURCE, "option": source}, blocking=True
+            )
+            await arm(hass)
+            with pytest.raises(HomeAssistantError):
+                await hass.services.async_call("button", "press", {"entity_id": FLASH}, blocking=True)
+            assert hass.states.get(ARM).state == "off"  # disarmed after the failed attempt too
+        assert fake.ota_urls == []
+
+
+async def test_file_outside_allowed_paths_is_refused(hass: HomeAssistant, tmp_path: Path) -> None:
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "x.bin").write_bytes(make_image())
+    options = {CONF_FIRMWARE_FILE: str(outside / "x.bin")}
+    async with firmware_setup(hass, tmp_path, Vendor(make_image()), options=options) as (fake, _):
+        hass.config.allowlist_external_dirs.discard(str(tmp_path))  # the path is no longer allowed
+        await hass.services.async_call(
+            "select", "select_option", {"entity_id": SOURCE, "option": "file"}, blocking=True
+        )
+        await arm(hass)
+        with pytest.raises(HomeAssistantError):
+            await hass.services.async_call("button", "press", {"entity_id": FLASH}, blocking=True)
+        assert fake.ota_urls == []
+
+
+async def test_options_flow_firmware_path(hass: HomeAssistant, tmp_path: Path) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (_, entry):
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "firmware"})
+        assert result["step_id"] == "firmware"
+        bad = await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_FIRMWARE_FILE: "/nonexistent-dir/x.bin"}
+        )
+        assert bad["errors"] == {CONF_FIRMWARE_FILE: "firmware_path_not_allowed"}
+        good = await hass.config_entries.options.async_configure(
+            bad["flow_id"], {CONF_FIRMWARE_FILE: str(tmp_path / "own.bin")}
+        )
+        assert good["data"][CONF_FIRMWARE_FILE] == str(tmp_path / "own.bin")
+        await hass.async_block_till_done()
+
+
+async def test_raw_command_service_refuses_the_flash_command(hass: HomeAssistant, tmp_path: Path) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (fake, entry):
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                DOMAIN,
+                "send_raw_command",
+                {"config_entry_id": entry.entry_id, "command_class": 0x1A, "sub_command": 3, "payload": ""},
+                blocking=True,
+                return_response=True,
+            )
+        assert fake.ota_urls == []

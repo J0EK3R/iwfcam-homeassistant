@@ -51,6 +51,7 @@ from .const import (
     CONF_EXTERNAL_SECRET_PATH,
     CONF_EXTERNAL_TOKEN,
     CONF_EXTERNAL_USERNAME,
+    CONF_FIRMWARE_FILE,
     CONF_IDLE_TIMEOUT,
     CONF_STREAM_SOURCE,
     CONF_UID,
@@ -385,7 +386,31 @@ class IWFCamOptionsFlow(OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Menu: stream settings or change the camera password."""
-        return self.async_show_menu(step_id="init", menu_options=["settings", "password"])
+        return self.async_show_menu(step_id="init", menu_options=["settings", "firmware", "password"])
+
+    async def async_step_firmware(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Path of a local firmware image for the "file" source (optional).
+
+        Only paths inside Home Assistant's allowed directories are accepted (the
+        config directory is allowed by default), since the host's files cannot be
+        browsed from here. The image itself is checked when it is flashed.
+        """
+        errors: dict[str, str] = {}
+        current = str(self.config_entry.options.get(CONF_FIRMWARE_FILE) or "")
+        if user_input is not None:
+            path = (user_input.get(CONF_FIRMWARE_FILE) or "").strip()
+            if path and not self.hass.config.is_allowed_path(path):
+                errors[CONF_FIRMWARE_FILE] = "firmware_path_not_allowed"
+                current = path
+            else:
+                return self.async_create_entry(data={**self.config_entry.options, CONF_FIRMWARE_FILE: path})
+        return self.async_show_form(
+            step_id="firmware",
+            data_schema=vol.Schema(
+                {vol.Optional(CONF_FIRMWARE_FILE, description={"suggested_value": current}): str}
+            ),
+            errors=errors,
+        )
 
     async def async_step_password(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Ask for the new password twice, change it and verify it.
@@ -474,6 +499,8 @@ class IWFCamOptionsFlow(OptionsFlow):
         old = self.config_entry.options
         options = {k: v for k, v in user_input.items() if k not in (CONF_EXTERNAL_REGENERATE, CONF_EXTERNAL_PASSWORD)}
         options[CONF_STREAM_SOURCE] = (user_input.get(CONF_STREAM_SOURCE) or "").strip()
+        if CONF_FIRMWARE_FILE in old:  # set in its own step: keep it when the stream settings are saved
+            options[CONF_FIRMWARE_FILE] = old[CONF_FIRMWARE_FILE]
         options[CONF_EXTERNAL_PORT] = int(user_input.get(CONF_EXTERNAL_PORT, DEFAULT_EXTERNAL_PORT))
         for key in (CONF_EXTERNAL_LISTEN, CONF_EXTERNAL_ALLOWED, CONF_EXTERNAL_USERNAME):
             options[key] = str(user_input.get(key, "")).strip()

@@ -18,6 +18,7 @@ CONF_HW_VERSION: Final = "hw_version"  # hardware version from the device info r
 CONF_STREAM_SOURCE: Final = "stream_source"  # optional RTSP URL, e.g. go2rtc output
 CONF_BUILTIN_STREAM: Final = "builtin_stream"  # offer the built-in source to HA's go2rtc (default on)
 CONF_IDLE_TIMEOUT: Final = "idle_timeout"  # seconds a session stays open without demand
+CONF_FIRMWARE_FILE: Final = "firmware_file"  # path of a local firmware image (source "file")
 
 # Stream for an external go2rtc (a second RTSP listener per camera; off by default).
 CONF_EXTERNAL_ENABLED: Final = "external_enabled"
@@ -74,3 +75,15 @@ ATTR_CLASS: Final = "command_class"
 ATTR_SUB: Final = "sub_command"
 ATTR_PAYLOAD: Final = "payload"
 ATTR_WAIT: Final = "wait"
+
+# Firmware update / restore (see firmware.py).
+UPDATE_URL: Final = "http://47.105.85.47:808"  # vendor update service (Host header = dotted IP)
+FIRMWARE_POLL_INTERVAL: Final = timedelta(hours=6)  # how often the latest official version is looked up
+FIRMWARE_DIR: Final = "iwfcam_firmware"  # folder below the HA config directory for the restore images
+OTA_SERVE_SECONDS: Final = 120.0  # how long the image is offered until the camera has fetched it
+OTA_GRACE_SECONDS: Final = 5.0  # extra time after the fetch so the transfer can finish
+POST_FLASH_REFRESH_DELAY: Final = 120.0  # seconds after a flash until the versions are read again
+SOURCE_OFFICIAL: Final = "official"  # latest official image from the vendor server
+SOURCE_RESTORE: Final = "restore"  # the saved restore image (copy of the last official download)
+SOURCE_FILE: Final = "file"  # local image configured in the options
+FIRMWARE_SOURCES: Final = (SOURCE_OFFICIAL, SOURCE_RESTORE, SOURCE_FILE)

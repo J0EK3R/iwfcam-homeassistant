@@ -76,7 +76,7 @@ async def test_menu_offers_settings_and_password(hass: HomeAssistant, fake: Fake
         await _setup(hass, entry)
         result = await hass.config_entries.options.async_init(entry.entry_id)
         assert result["type"] is FlowResultType.MENU
-        assert result["menu_options"] == ["settings", "password"]
+        assert result["menu_options"] == ["settings", "firmware", "password"]
         form = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "settings"})
         assert form["type"] is FlowResultType.FORM and form["step_id"] == "settings"
         done = await hass.config_entries.options.async_configure(

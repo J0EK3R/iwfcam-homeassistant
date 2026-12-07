@@ -12,6 +12,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_FIRMWARE, CONF_HW_VERSION, CONF_UID, DOMAIN
 from .coordinator import IWFCamCoordinator, IWFCamStatusCoordinator, device_connections
+from .firmware import IWFCamFirmwareCoordinator
 from .protocol import (
     CameraNotFoundError,
     CameraStatus,
@@ -116,3 +117,26 @@ class IWFCamStatusEntity(CoordinatorEntity[IWFCamStatusCoordinator]):
     def _status_value(self):
         """The raw value of this entity from the merged status (None = unknown)."""
         raise NotImplementedError
+
+
+class IWFCamFirmwareEntity(CoordinatorEntity[IWFCamFirmwareCoordinator]):
+    """Entity of the firmware coordinator (update, source, flash controls).
+
+    Always available while the entry is loaded: an unreachable update service
+    only makes the latest version unknown, and restoring a saved image needs
+    no internet at all.
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: IWFCamFirmwareCoordinator, key: str) -> None:
+        super().__init__(coordinator)
+        entry = coordinator.config_entry
+        uid = entry.data.get(CONF_UID) or entry.entry_id
+        self._attr_unique_id = f"{uid}_{key}"
+        self._attr_device_info = _device_info(entry)
+
+    @property
+    def available(self) -> bool:
+        """Independent of the last vendor query (see the class docstring)."""
+        return True

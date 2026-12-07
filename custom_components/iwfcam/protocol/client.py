@@ -62,6 +62,7 @@ from .control import (
     build_time_sync,
     parse_control,
 )
+from .firmware import CLASS_DEVICE, SUB_OTA_TRIGGER, build_ota_trigger_payload
 from .login import (
     AuthError,
     LoginTimeoutError,
@@ -577,7 +578,7 @@ class IWFCamClient:
         )
         session.transport = transport
         try:
-            await self._async_login(session, _local_ip_for(cam_ip), sock.getsockname()[1])
+            await self._async_login(session, local_ip_for(cam_ip), sock.getsockname()[1])
         except BaseException:
             session.closed = True
             transport.close()
@@ -839,6 +840,8 @@ class IWFCamClient:
             raise ValueError(f"command 0x{cls:x} / 0x{sub:x} is blocked (puts the camera to sleep)")
         if is_credential_command(cls, sub):
             raise ValueError("credential commands cannot be sent as raw commands")
+        if (cls, sub) == (CLASS_DEVICE, SUB_OTA_TRIGGER):
+            raise ValueError("the firmware flash command cannot be sent as a raw command")
         session = await self._async_session()
         collected: list[ControlRecord] = []
         session.collectors.append(collected)
@@ -897,6 +900,32 @@ class IWFCamClient:
                 if assume is not None:
                     self._merge_status(assume)
                 return await self._confirm(session, confirm)
+            finally:
+                if collected in session.collectors:
+                    session.collectors.remove(collected)
+                await self._release_if_unused(session, opened_here, demand_mark)
+
+    async def async_trigger_ota(self, url: str) -> None:
+        """Tell the camera to download and flash the firmware at ``url`` (class 0x1a / sub 3).
+
+        The trigger is sent exactly once (never resent) and must be acknowledged,
+        otherwise :class:`SettingNotAcknowledged` is raised. The camera downloads
+        the image on its own afterwards; whether it accepts and applies it is not
+        reported back. UNVALIDATED on real hardware (see :mod:`.firmware`): a bad
+        flash can brick the camera. The caller is responsible for the user's
+        confirmation and for serving a verified image at ``url``.
+        """
+        payload = build_ota_trigger_payload(url)  # FirmwareError for a URL that does not fit
+        async with self._write_lock:
+            opened_here = not self.connected
+            session = await self._async_session()
+            demand_mark = session.last_demand
+            collected: list[ControlRecord] = []
+            session.collectors.append(collected)
+            try:
+                raw = build_control(session.id, CLASS_DEVICE, SUB_OTA_TRIGGER, payload)
+                self._log_control("tx", parse_control(RECORD_CONTROL, raw))
+                await self._send_and_wait_ack(session, collected, raw, CLASS_DEVICE, True)
             finally:
                 if collected in session.collectors:
                     session.collectors.remove(collected)
@@ -1008,7 +1037,7 @@ class IWFCamClient:
         self.control_log.append(LoggedControl(time.time(), direction, record, length))
 
 
-def _local_ip_for(dst: str) -> str | None:
+def local_ip_for(dst: str) -> str | None:
     """Local address the OS uses to reach ``dst`` (UDP connect sends nothing)."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:

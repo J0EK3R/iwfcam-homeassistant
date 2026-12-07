@@ -6,7 +6,7 @@
 Custom integration for iWFCam cameras (UDP "TEG" protocol). It talks to the camera on the local network only, so the
 camera can stay blocked from the internet. The protocol is a Python port of
 [iwfcam-bridge](https://github.com/J0EK3R/iwfcam-bridge); no binary, no cloud account and no extra Python packages
-are needed.
+are needed (the optional firmware feature contacts the vendor's update service, see [docs/firmware.md](docs/firmware.md)).
 
 **Status: early.** Picture, availability, time sync, the status values (battery, sleep mode, Wi-Fi signal, versions)
 and the image controls (night vision, status LED, flip, mirror, brightness, contrast) work. Other settings (camera
@@ -30,6 +30,7 @@ password, sleep mode, ...) are not decoded yet; the integration contains the too
 | Status LED (switch) | The red status LEDs of the camera; configuration entity. Shows the state the camera reports. |
 | Flip vertical / Mirror horizontal (buttons) | Turn the picture upside down / left to right. The camera only offers a **toggle** and does not report the state, so these are buttons: each press sends exactly one command (never repeated), a second press restores the picture. |
 | Brightness / Contrast (numbers) | Sliders 0..100 (configuration entities). The camera only acknowledges a change; the value is read back with the status poll or at stream start, so the slider shows the value you set until the next poll corrects it (for example after a change in the camera app). |
+| Firmware (update), Custom firmware (binary sensor), Firmware source (select), Flash firmware (button), Allow firmware flashing (switch) | Shows the installed firmware next to the latest **official** one and installs it; restores a saved stock image or flashes an image of your own. **Unvalidated on real hardware, can brick the camera, at your own risk**; flashing needs the confirmation switch. A model string with a middle token other than `A` marks a custom firmware. Only the latest official version is available (no history). See [docs/firmware.md](docs/firmware.md). |
 | Sync time (button) | Sets the camera clock to the Home Assistant time (also done at the start of every session). |
 | `iwfcam.send_raw_command` (service) | Sends any control command (class, sub command, hex payload) and returns the camera's answers. For decoding the app's commands. |
 | Diagnostics download | Contains the last 200 control records the camera sent (hex and text). |
@@ -42,7 +43,7 @@ every 2 s. A camera with sleep mode on goes dark after its idle time and then st
 unavailable; the sleep mode entity and the repair issue can only show up while the camera is awake.
 
 Controls only ever send the commands of a fixed allow-list (night vision, status LED, flip, mirror, brightness,
-contrast, password change). The raw command service stays available for experiments; the "request sleep" command and
+contrast, password change) plus, only after the explicit confirmation switch, the firmware flash command. The raw command service stays available for experiments; the "request sleep" command and
 the password class are blocked there.
 A control action opens a short session when none is open and closes it right after; an open session (picture, status
 poll) is shared. Resolution is not offered: the camera ignores the command.
@@ -114,6 +115,12 @@ Configure opens a menu: **Stream and session** (the options below) and **Change 
   ready-to-paste source line. RTSP is not encrypted: see the security notes in
   [docs/streaming.md](docs/streaming.md#external-go2rtc-since-060).
 - **Session idle timeout**: seconds without viewers before the camera session is closed (10-600, default 30).
+
+### Firmware update and restore
+
+Configure -> **Firmware: local image** sets the path of an own firmware image for the `file` source of the Flash
+firmware button. Everything about checking, updating, restoring and the warnings is in
+[docs/firmware.md](docs/firmware.md). The integration contacts the vendor's update service only for this feature.
 
 ### Change the camera password
 

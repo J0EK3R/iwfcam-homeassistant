@@ -48,6 +48,7 @@
         "description": "Was möchten Sie ändern?",
         "menu_options": {
           "settings": "Stream und Sitzung",
+          "firmware": "Firmware: lokales Image",
           "password": "Kamera-Passwort ändern"
         }
       },
@@ -97,6 +98,16 @@
         "data_description": {
           "new_password": "1 bis 15 druckbare ASCII-Zeichen (keine Umlaute, kein Leerzeichen am Anfang oder Ende)."
         }
+      },
+      "firmware": {
+        "title": "Lokales Firmware-Image",
+        "description": "Pfad eines Firmware-Images auf diesem Home-Assistant-Host für die Quelle \"Datei\" der Schaltfläche Firmware flashen, z. B. /config/iwfcam/custom.bin. Es werden nur Pfade in den erlaubten Verzeichnissen von Home Assistant akzeptiert (das Konfigurationsverzeichnis gehört dazu). Flashen ist an echter Hardware nicht validiert, kann die Kamera unbrauchbar machen und geschieht auf eigenes Risiko.",
+        "data": {
+          "firmware_file": "Pfad der Image-Datei"
+        },
+        "data_description": {
+          "firmware_file": "Leer lassen zum Löschen."
+        }
       }
     },
     "error": {
@@ -116,7 +127,8 @@
       "cannot_connect": "Die Kamera antwortet nicht. Das Passwort wurde nicht geändert.",
       "sessions_full": "Alle 8 Sitzungsplätze der Kamera sind belegt. Bitte in einer Minute erneut versuchen.",
       "invalid_auth": "Die Kamera hat das gespeicherte Passwort abgelehnt.",
-      "unknown": "Unerwarteter Fehler."
+      "unknown": "Unerwarteter Fehler.",
+      "firmware_path_not_allowed": "Dieser Pfad liegt nicht in den erlaubten Verzeichnissen von Home Assistant."
     },
     "abort": {
       "entry_not_loaded": "Die Kamera ist nicht geladen. Das Passwort kann nur bei einer verbundenen Kamera geändert werden.",
@@ -135,6 +147,9 @@
       },
       "mirror_horizontal": {
         "name": "Horizontal spiegeln"
+      },
+      "flash_firmware": {
+        "name": "Firmware flashen"
       }
     },
     "sensor": {
@@ -168,6 +183,9 @@
       },
       "sleep_mode": {
         "name": "Schlafmodus"
+      },
+      "custom_firmware": {
+        "name": "Eigene Firmware"
       }
     },
     "switch": {
@@ -176,6 +194,9 @@
       },
       "status_led": {
         "name": "Status-LED"
+      },
+      "firmware_flash_armed": {
+        "name": "Firmware flashen erlauben"
       }
     },
     "number": {
@@ -184,6 +205,21 @@
       },
       "contrast": {
         "name": "Kontrast"
+      }
+    },
+    "select": {
+      "firmware_source": {
+        "name": "Firmware-Quelle",
+        "state": {
+          "official": "Neueste offizielle",
+          "restore": "Gesichertes Original-Image (Wiederherstellung)",
+          "file": "Lokale Image-Datei"
+        }
+      }
+    },
+    "update": {
+      "firmware": {
+        "name": "Firmware"
       }
     }
   },
@@ -208,6 +244,36 @@
     },
     "credential_command": {
       "message": "Passwörter lassen sich nur in den Optionen der Integration ändern, nicht mit diesem Dienst."
+    },
+    "firmware_not_armed": {
+      "message": "Flashen ist nicht erlaubt. Zuerst \"Firmware flashen erlauben\" einschalten; der Schalter geht nach jedem Flash-Versuch von selbst wieder aus. Flashen ist an echter Hardware nicht validiert, kann die Kamera unbrauchbar machen und geschieht auf eigenes Risiko."
+    },
+    "firmware_busy": {
+      "message": "Es läuft bereits ein Firmware-Flash."
+    },
+    "firmware_no_update": {
+      "message": "Der Update-Dienst bietet keine neuere offizielle Firmware als die installierte an."
+    },
+    "firmware_no_restore": {
+      "message": "Es gibt noch kein gesichertes Original-Image. Installieren Sie einmal ein offizielles Update; das heruntergeladene Image wird als Wiederherstellungs-Image behalten."
+    },
+    "firmware_no_file": {
+      "message": "Es ist kein lesbares lokales Firmware-Image konfiguriert. Setzen Sie den Pfad in den Optionen (Firmware: lokales Image)."
+    },
+    "firmware_path_not_allowed": {
+      "message": "Der Firmware-Pfad {path} liegt nicht in den erlaubten Verzeichnissen von Home Assistant."
+    },
+    "firmware_no_route": {
+      "message": "Es wurde keine lokale Netzwerkadresse zur Kamera gefunden."
+    },
+    "firmware_not_fetched": {
+      "message": "Die Kamera hat den Befehl bestätigt, das Image aber nicht rechtzeitig geladen. Ihr Zustand ist unbekannt."
+    },
+    "firmware_failed": {
+      "message": "Firmware-Vorgang fehlgeschlagen: {error}"
+    },
+    "flash_command": {
+      "message": "Der Firmware-Flash-Befehl kann hier nicht gesendet werden. Nutzen Sie die Firmware-Entitäten der Kamera."
     }
   },
   "issues": {
