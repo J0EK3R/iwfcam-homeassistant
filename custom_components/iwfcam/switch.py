@@ -95,7 +95,6 @@ class IWFCamStatusLedSwitch(IWFCamSettingSwitch):
         super().__init__(coordinator, "status_led")
 
 
-
 class IWFCamFirmwareArmSwitch(IWFCamFirmwareEntity, SwitchEntity):
     """Confirmation for flashing: off by default and switched off again after every flash attempt.
 

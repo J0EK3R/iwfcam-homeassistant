@@ -187,8 +187,11 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
                 translation_key="firmware_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
-        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="firmware_failed",
-                                 translation_placeholders={"error": f"unknown source {source}"})
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="firmware_failed",
+            translation_placeholders={"error": f"unknown source {source}"},
+        )
 
     async def _async_official_image(self) -> bytes:
         """Download the latest official image, verify it and keep it as the restore image."""
@@ -255,9 +258,7 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
             try:
                 await asyncio.wait_for(fetched.wait(), OTA_SERVE_SECONDS)
             except TimeoutError as err:
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN, translation_key="firmware_not_fetched"
-                ) from err
+                raise HomeAssistantError(translation_domain=DOMAIN, translation_key="firmware_not_fetched") from err
             await asyncio.sleep(OTA_GRACE_SECONDS)  # let the transfer finish before the server stops
         finally:
             await runner.cleanup()
@@ -295,4 +296,3 @@ def remove_restore_image(hass: HomeAssistant, entry_id: str) -> None:
     """Delete the saved restore image of a removed camera entry (blocking, run in an executor)."""
     with contextlib.suppress(OSError):
         Path(hass.config.path(FIRMWARE_DIR, f"restore_{entry_id}.bin")).unlink()
-

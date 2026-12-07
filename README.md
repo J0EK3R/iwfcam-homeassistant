@@ -116,7 +116,7 @@ Configure opens a menu: **Stream and session** (the options below) and **Change 
   [docs/streaming.md](docs/streaming.md#external-go2rtc-since-060).
 - **Session idle timeout**: seconds without viewers before the camera session is closed (10-600, default 30).
 
-### Firmware update and restore
+### Firmware update and restore (since 0.8.0)
 
 Configure -> **Firmware: local image** sets the path of an own firmware image for the `file` source of the Flash
 firmware button. Everything about checking, updating, restoring and the warnings is in

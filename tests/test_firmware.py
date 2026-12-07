@@ -135,10 +135,15 @@ class Vendor:
     """Mock vendor update service: answers the query and serves one image."""
 
     image: bytes
-    offer: dict | None = field(default_factory=lambda: {
-        "Id": 7, "UpkVerCode": 0x01050E00, "FileOriginName": "stock.bin",
-        "UpkMemo": "Bug fixes", "ReleaseTime": "2026-01-01",
-    })
+    offer: dict | None = field(
+        default_factory=lambda: {
+            "Id": 7,
+            "UpkVerCode": 0x01050E00,
+            "FileOriginName": "stock.bin",
+            "UpkMemo": "Bug fixes",
+            "ReleaseTime": "2026-01-01",
+        }
+    )
     status: int = 200  # HTTP status of the query (500 = service down)
     queries: list[dict] = field(default_factory=list)
     hosts: list[str] = field(default_factory=list)
@@ -182,7 +187,10 @@ async def test_vendor_client_query_and_download() -> None:
         assert offer is not None and offer.version == "1.5.14" and offer.memo == "Bug fixes"
         # The model tag is cut at '&'; the Host header is the host without the port.
         assert vendor.queries[0] == {
-            "UPKType": "99", "UPKTypeString": "bk30w_unk_BH", "CurrVer": "17107968", "lng": "en",
+            "UPKType": "99",
+            "UPKTypeString": "bk30w_unk_BH",
+            "CurrVer": "17107968",
+            "lng": "en",
         }
         assert vendor.hosts == ["127.0.0.1"]
         assert await async_download(session, params, offer, vendor.url) == image

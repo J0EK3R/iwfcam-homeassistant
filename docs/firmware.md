@@ -42,7 +42,8 @@ camera accepts and applies it is not reported back; it reboots by itself. The ve
 minutes later.
 
 Home Assistant must be reachable from the camera on the local network (the image is served on a temporary port that
-is closed again afterwards).
+is closed again afterwards). Note: this LAN HTTP image server is unauthenticated for the short transfer window; the image
+is RBL-verified and not secret, so this is informational.
 
 ## Restore the stock firmware
 
