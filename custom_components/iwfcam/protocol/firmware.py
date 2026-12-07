@@ -141,6 +141,17 @@ def is_custom_model(model: str) -> bool | None:
     return words[1] != STOCK_MIDDLE_TOKEN
 
 
+def model_token(model: str) -> str | None:
+    """The middle token of a model string such as ``1.5.12 A BH&C`` (``A``), any length.
+
+    Patched builds may report a multi-character token (for example ``C01``), so
+    the word is returned as is. ``None`` when the string has no middle token
+    (empty, or fewer than three words), the same rule as :func:`is_custom_model`.
+    """
+    words = _model_head(model).split()
+    return words[1] if len(words) >= 3 else None
+
+
 def parse_model(model: str) -> UpdateParams:
     """Derive the update query parameters from the model string.
 

@@ -16,8 +16,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import IWFCamConfigEntry, IWFCamCoordinator, IWFCamStatusCoordinator
-from .entity import IWFCamEntity, IWFCamStatusEntity
+from .entity import IWFCamEntity, IWFCamFirmwareEntity, IWFCamStatusEntity
+from .firmware import FirmwareInfo, IWFCamFirmwareCoordinator
 from .protocol import CameraStatus, IWFCamClient
+from .protocol.firmware import STOCK_MIDDLE_TOKEN, model_token
+
+# Shown by the firmware variant sensor for the stock middle token.
+VARIANT_STOCK = "stock"
 
 # Values of the session state sensor (translated in strings.json).
 SESSION_STATES = ["idle", "connected", "streaming"]
@@ -112,6 +117,51 @@ STATUS_SENSORS: tuple[IWFCamStatusSensorDescription, ...] = (
 )
 
 
+def _variant(info: FirmwareInfo) -> str | None:
+    """Middle token of the model string; the stock token is shown as ``stock``.
+
+    Any other token (single or multi character, e.g. ``B`` or ``C01``) is shown
+    unchanged. None when the model string is unknown or has no middle token.
+    """
+    token = model_token(info.model) if info.model else None
+    return VARIANT_STOCK if token == STOCK_MIDDLE_TOKEN else token
+
+
+@dataclass(frozen=True, kw_only=True)
+class IWFCamFirmwareSensorDescription(SensorEntityDescription):
+    """Sensor description with a value function on the firmware coordinator data."""
+
+    value_fn: Callable[[FirmwareInfo], str | None]
+
+
+FIRMWARE_SENSORS: tuple[IWFCamFirmwareSensorDescription, ...] = (
+    IWFCamFirmwareSensorDescription(
+        key="firmware_installed",
+        translation_key="firmware_installed",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda info: info.installed,
+    ),
+    IWFCamFirmwareSensorDescription(
+        key="firmware_latest",
+        translation_key="firmware_latest",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda info: info.latest,
+    ),
+    IWFCamFirmwareSensorDescription(
+        key="firmware_model",
+        translation_key="firmware_model",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda info: info.model,
+    ),
+    IWFCamFirmwareSensorDescription(
+        key="firmware_variant",
+        translation_key="firmware_variant",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=_variant,
+    ),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: IWFCamConfigEntry,
@@ -122,6 +172,8 @@ async def async_setup_entry(
     async_add_entities(IWFCamSensor(coordinator, desc) for desc in SENSORS)
     status_coordinator = entry.runtime_data.status_coordinator
     async_add_entities(IWFCamStatusSensor(status_coordinator, desc) for desc in STATUS_SENSORS)
+    firmware = entry.runtime_data.firmware
+    async_add_entities(IWFCamFirmwareSensor(firmware, desc) for desc in FIRMWARE_SENSORS)
 
 
 class IWFCamSensor(IWFCamEntity, SensorEntity):
@@ -156,3 +208,31 @@ class IWFCamStatusSensor(IWFCamStatusEntity, SensorEntity):
     @property
     def native_value(self) -> int | None:
         return self._status_value()
+
+
+class IWFCamFirmwareSensor(IWFCamFirmwareEntity, SensorEntity):
+    """A firmware version value, always visible (unlike the update entity's versions).
+
+    Fed by the existing firmware coordinator (no extra network calls). The
+    sensor is unavailable while its value is unknown, e.g. the latest version
+    when the vendor server cannot be reached; the other sensors stay available.
+    """
+
+    entity_description: IWFCamFirmwareSensorDescription
+
+    def __init__(
+        self, coordinator: IWFCamFirmwareCoordinator, description: IWFCamFirmwareSensorDescription
+    ) -> None:
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
+
+    @property
+    def native_value(self) -> str | None:
+        """The value from the coordinator data (None while unknown)."""
+        data = self.coordinator.data
+        return None if data is None else self.entity_description.value_fn(data)
+
+    @property
+    def available(self) -> bool:
+        """Available only while this value is known."""
+        return self.native_value is not None

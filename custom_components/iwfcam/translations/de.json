@@ -175,6 +175,18 @@
       },
       "wifi_signal": {
         "name": "WLAN-Signal"
+      },
+      "firmware_installed": {
+        "name": "Firmware-Version"
+      },
+      "firmware_latest": {
+        "name": "Neueste offizielle Firmware-Version"
+      },
+      "firmware_model": {
+        "name": "Firmware-Modell"
+      },
+      "firmware_variant": {
+        "name": "Firmware-Variante"
       }
     },
     "binary_sensor": {

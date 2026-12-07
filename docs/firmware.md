@@ -20,6 +20,7 @@ Per camera (Settings -> Devices & services -> iWFCam -> the camera):
 | --- | --- |
 | Firmware (update) | Installed version (read from the camera) next to the latest official version, with the release note when the update service sends one. **Install** flashes the latest official image. |
 | Custom firmware (binary sensor, diagnostic) | On when the model string the camera reports has a middle token other than `A`, see below. |
+| Firmware version, Latest official firmware version, Firmware model, Firmware variant (sensors, diagnostic) | Always-visible readouts (the update entity hides its versions when up to date). Installed and latest version are dotted (`1.5.12`); the latest one is unavailable while the update service is unreachable. The model is the full string (`1.5.12 A BH&C`); the variant is its middle token, shown as `stock` for `A` and unchanged otherwise (single or multi character, e.g. `B` or `C01`). No extra network requests. |
 | Firmware source (select, config) | Which source the **Flash firmware** button uses: `official`, `restore` or `file`. |
 | Flash firmware (button, config) | Flashes the selected source. |
 | Allow firmware flashing (switch, config) | The confirmation. Off by default; **Install** and **Flash firmware** are refused until it is on, and it switches itself off after every flash attempt (successful or not). |
