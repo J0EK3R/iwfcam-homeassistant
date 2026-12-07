@@ -19,6 +19,7 @@ CONF_STREAM_SOURCE: Final = "stream_source"  # optional RTSP URL, e.g. go2rtc ou
 CONF_BUILTIN_STREAM: Final = "builtin_stream"  # offer the built-in source to HA's go2rtc (default on)
 CONF_IDLE_TIMEOUT: Final = "idle_timeout"  # seconds a session stays open without demand
 CONF_FIRMWARE_FILE: Final = "firmware_file"  # path of a local firmware image (source "file")
+CONF_FIRMWARE_UPLOAD: Final = "firmware_upload"  # options-flow field only: id of an uploaded image (never stored)
 
 # Stream for an external go2rtc (a second RTSP listener per camera; off by default).
 CONF_EXTERNAL_ENABLED: Final = "external_enabled"

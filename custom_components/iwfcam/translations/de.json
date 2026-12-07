@@ -101,12 +101,14 @@
       },
       "firmware": {
         "title": "Lokales Firmware-Image",
-        "description": "Pfad eines Firmware-Images auf diesem Home-Assistant-Host für die Quelle \"Datei\" der Schaltfläche Firmware flashen, z. B. /config/iwfcam/custom.bin. Es werden nur Pfade in den erlaubten Verzeichnissen von Home Assistant akzeptiert (das Konfigurationsverzeichnis gehört dazu). Flashen ist an echter Hardware nicht validiert, kann die Kamera unbrauchbar machen und geschieht auf eigenes Risiko.",
+        "description": "Lade ein Firmware-Image für die Quelle \"Datei\" der Schaltfläche Firmware flashen hoch; es wird geprüft und im Konfigurationsverzeichnis von Home Assistant gespeichert. Alternativ gib den Pfad eines Images auf diesem Home-Assistant-Host an (nur Pfade in den erlaubten Verzeichnissen von Home Assistant). Sind beide angegeben, wird der Upload verwendet. Flashen ist an echter Hardware nicht validiert, kann die Kamera unbrauchbar machen und geschieht auf eigenes Risiko.",
         "data": {
-          "firmware_file": "Pfad der Image-Datei"
+          "firmware_upload": "Image hochladen",
+          "firmware_file": "Pfad der Image-Datei (Alternative)"
         },
         "data_description": {
-          "firmware_file": "Leer lassen zum Löschen."
+          "firmware_upload": "Image-Datei auswählen. Ersetzt das gespeicherte Image.",
+          "firmware_file": "Wird nur ohne Upload verwendet, z. B. /config/iwfcam/custom.bin. Leer lassen zum Löschen."
         }
       }
     },
@@ -128,7 +130,9 @@
       "sessions_full": "Alle 8 Sitzungsplätze der Kamera sind belegt. Bitte in einer Minute erneut versuchen.",
       "invalid_auth": "Die Kamera hat das gespeicherte Passwort abgelehnt.",
       "unknown": "Unerwarteter Fehler.",
-      "firmware_path_not_allowed": "Dieser Pfad liegt nicht in den erlaubten Verzeichnissen von Home Assistant."
+      "firmware_path_not_allowed": "Dieser Pfad liegt nicht in den erlaubten Verzeichnissen von Home Assistant.",
+      "firmware_upload_invalid": "Das ist kein gültiges Firmware-Image (die Prüfsummen der Kamera passen nicht). Es wurde nichts gespeichert.",
+      "firmware_upload_missing": "Die hochgeladene Datei ist nicht mehr verfügbar. Bitte erneut hochladen."
     },
     "abort": {
       "entry_not_loaded": "Die Kamera ist nicht geladen. Das Passwort kann nur bei einer verbundenen Kamera geändert werden.",

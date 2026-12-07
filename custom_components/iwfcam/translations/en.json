@@ -101,12 +101,14 @@
       },
       "firmware": {
         "title": "Local firmware image",
-        "description": "Path of a firmware image on this Home Assistant host for the source \"file\" of the Flash firmware button, for example /config/iwfcam/custom.bin. Only paths inside Home Assistant's allowed directories are accepted (the config directory is). Flashing is unvalidated on real hardware, can brick the camera and is at your own risk.",
+        "description": "Upload a firmware image for the source \"file\" of the Flash firmware button; it is checked and stored in the Home Assistant config directory. Alternatively enter the path of an image on this Home Assistant host (only paths inside Home Assistant's allowed directories are accepted). If both are given, the upload is used. Flashing is unvalidated on real hardware, can brick the camera and is at your own risk.",
         "data": {
-          "firmware_file": "Image file path"
+          "firmware_upload": "Upload image",
+          "firmware_file": "Image file path (fallback)"
         },
         "data_description": {
-          "firmware_file": "Leave empty to clear."
+          "firmware_upload": "Pick the image file. Replaces the stored image.",
+          "firmware_file": "Only used without an upload, for example /config/iwfcam/custom.bin. Leave empty to clear."
         }
       }
     },
@@ -128,7 +130,9 @@
       "sessions_full": "All 8 session slots of the camera are in use. Try again in a minute.",
       "invalid_auth": "The camera rejected the stored password.",
       "unknown": "Unexpected error.",
-      "firmware_path_not_allowed": "This path is not inside Home Assistant's allowed directories."
+      "firmware_path_not_allowed": "This path is not inside Home Assistant's allowed directories.",
+      "firmware_upload_invalid": "This is not a valid firmware image (the camera's checksums do not match). Nothing was stored.",
+      "firmware_upload_missing": "The uploaded file is no longer available. Upload it again."
     },
     "abort": {
       "entry_not_loaded": "The camera is not loaded. The password can only be changed while the camera is connected.",

@@ -4,12 +4,12 @@
   "after_dependencies": ["go2rtc"],
   "codeowners": ["@J0EK3R"],
   "config_flow": true,
-  "dependencies": [],
+  "dependencies": ["file_upload"],
   "documentation": "https://github.com/J0EK3R/iwfcam-homeassistant",
   "integration_type": "device",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/J0EK3R/iwfcam-homeassistant/issues",
   "loggers": ["custom_components.iwfcam"],
   "requirements": [],
-  "version": "0.10.0"
+  "version": "0.11.0"
 }

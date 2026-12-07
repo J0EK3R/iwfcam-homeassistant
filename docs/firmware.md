@@ -62,10 +62,15 @@ newer to offer, so no restore image can be downloaded then (see the limitation b
 
 ## Flash an image of your own
 
-Home Assistant cannot browse the host's files, so the path is set in the options: Settings -> Devices & services ->
-iWFCam -> Configure -> **Firmware: local image**. The path must be inside one of Home Assistant's allowed
-directories (the config directory, or `allowlist_external_dirs`), for example `/config/iwfcam/custom.bin`. In the
-Home Assistant OS, place the file with the file editor or Samba.
+Upload the image in the UI: Settings -> Devices & services -> iWFCam -> Configure -> **Firmware: local image** ->
+**Upload image**. The image is verified with the camera's own checks (an image with wrong checksums is rejected and
+nothing is stored) and kept in `<config>/iwfcam_firmware/custom_<entry id>.bin`; uploading again replaces it, and
+removing the camera entry deletes it.
+
+Fallback: instead of uploading, enter the path of a file on the Home Assistant host in **Image file path (fallback)**.
+The path must be inside one of Home Assistant's allowed directories (the config directory, or
+`allowlist_external_dirs`), for example `/config/iwfcam/custom.bin`. If both an upload and a path are given, the
+upload is used and the path is ignored.
 
 Then select `file` in **Firmware source**, switch on **Allow firmware flashing** and press **Flash firmware**. The
 image is checked like an official one before anything is sent; an image with wrong checksums is refused.

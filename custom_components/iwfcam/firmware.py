@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aiohttp import web
+from homeassistant.components.file_upload import process_uploaded_file
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -292,7 +293,39 @@ def _write_atomic(path: Path, data: bytes) -> None:
         raise
 
 
+def custom_image_path(hass: HomeAssistant, entry_id: str) -> Path:
+    """Where the image uploaded for an entry is kept (below the config directory, never in the repository)."""
+    return Path(hass.config.path(FIRMWARE_DIR, f"custom_{entry_id}.bin"))
+
+
+def store_uploaded_image(hass: HomeAssistant, entry_id: str, file_id: str) -> Path:
+    """Verify an image uploaded through the UI and keep it as the entry's custom image.
+
+    Blocking: run in an executor. ``process_uploaded_file`` hands out a temporary
+    file that is deleted when its context ends, so the bytes are read inside the
+    context, verified with the camera's own checks and only then written
+    atomically to :func:`custom_image_path`. Nothing is stored for an invalid image.
+
+    Raises ``ValueError`` when the upload id is unknown or the file cannot be read
+    and ``FirmwareError`` when the image fails verification.
+    """
+    try:
+        with process_uploaded_file(hass, file_id) as temp:
+            image = temp.read_bytes()
+    except OSError as err:
+        raise ValueError("uploaded file cannot be read") from err
+    verify_rbl(image)  # raises FirmwareError before anything is written
+    target = custom_image_path(hass, entry_id)
+    _write_atomic(target, image)
+    return target
+
+
 def remove_restore_image(hass: HomeAssistant, entry_id: str) -> None:
-    """Delete the saved restore image of a removed camera entry (blocking, run in an executor)."""
+    """Delete the saved restore and uploaded custom images of a removed camera entry.
+
+    Blocking, run in an executor.
+    """
     with contextlib.suppress(OSError):
         Path(hass.config.path(FIRMWARE_DIR, f"restore_{entry_id}.bin")).unlink()
+    with contextlib.suppress(OSError):
+        custom_image_path(hass, entry_id).unlink()

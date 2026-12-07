@@ -27,6 +27,8 @@ from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
     BooleanSelector,
+    FileSelector,
+    FileSelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -52,6 +54,7 @@ from .const import (
     CONF_EXTERNAL_TOKEN,
     CONF_EXTERNAL_USERNAME,
     CONF_FIRMWARE_FILE,
+    CONF_FIRMWARE_UPLOAD,
     CONF_IDLE_TIMEOUT,
     CONF_STREAM_SOURCE,
     CONF_UID,
@@ -67,6 +70,7 @@ from .const import (
     MIN_IDLE_TIMEOUT,
 )
 from .coordinator import IWFCamConfigEntry
+from .firmware import store_uploaded_image
 from .protocol import (
     AuthError,
     CameraInfo,
@@ -79,6 +83,7 @@ from .protocol import (
     async_search,
     validate_new_password,
 )
+from .protocol.firmware import FirmwareError
 from .stream.access import (
     build_source_line,
     external_defaults,
@@ -389,17 +394,36 @@ class IWFCamOptionsFlow(OptionsFlow):
         return self.async_show_menu(step_id="init", menu_options=["settings", "firmware", "password"])
 
     async def async_step_firmware(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Path of a local firmware image for the "file" source (optional).
+        """Local firmware image for the "file" source: upload (primary) or host path (fallback).
 
-        Only paths inside Home Assistant's allowed directories are accepted (the
-        config directory is allowed by default), since the host's files cannot be
-        browsed from here. The image itself is checked when it is flashed.
+        * Upload: the image chosen in the form is verified with the camera's own
+          checks and stored below the config directory; the options then point at
+          that stored copy, so the "file" source works unchanged. An image that
+          fails verification is rejected with a form error and nothing is stored.
+        * Path: a path on the host, accepted only inside Home Assistant's allowed
+          directories; the image itself is checked when it is flashed.
+
+        If both are given the upload wins and the path field is ignored.
         """
         errors: dict[str, str] = {}
         current = str(self.config_entry.options.get(CONF_FIRMWARE_FILE) or "")
         if user_input is not None:
+            upload = user_input.get(CONF_FIRMWARE_UPLOAD)
             path = (user_input.get(CONF_FIRMWARE_FILE) or "").strip()
-            if path and not self.hass.config.is_allowed_path(path):
+            if upload:
+                try:
+                    stored = await self.hass.async_add_executor_job(
+                        store_uploaded_image, self.hass, self.config_entry.entry_id, upload
+                    )
+                except FirmwareError:
+                    errors[CONF_FIRMWARE_UPLOAD] = "firmware_upload_invalid"
+                except ValueError:
+                    errors[CONF_FIRMWARE_UPLOAD] = "firmware_upload_missing"
+                else:
+                    return self.async_create_entry(
+                        data={**self.config_entry.options, CONF_FIRMWARE_FILE: str(stored)}
+                    )
+            elif path and not self.hass.config.is_allowed_path(path):
                 errors[CONF_FIRMWARE_FILE] = "firmware_path_not_allowed"
                 current = path
             else:
@@ -407,7 +431,10 @@ class IWFCamOptionsFlow(OptionsFlow):
         return self.async_show_form(
             step_id="firmware",
             data_schema=vol.Schema(
-                {vol.Optional(CONF_FIRMWARE_FILE, description={"suggested_value": current}): str}
+                {
+                    vol.Optional(CONF_FIRMWARE_UPLOAD): FileSelector(FileSelectorConfig(accept=".bin,.rbl")),
+                    vol.Optional(CONF_FIRMWARE_FILE, description={"suggested_value": current}): str,
+                }
             ),
             errors=errors,
         )

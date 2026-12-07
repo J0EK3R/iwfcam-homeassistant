@@ -20,13 +20,15 @@ from unittest.mock import patch
 import aiohttp
 import pytest
 from aiohttp import web
+from homeassistant.components.file_upload import _DATA as FILE_UPLOAD_DATA
+from homeassistant.components.file_upload import FileUploadData
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.iwfcam.const import CONF_FIRMWARE_FILE, CONF_UID, DOMAIN
+from custom_components.iwfcam.const import CONF_FIRMWARE_FILE, CONF_FIRMWARE_UPLOAD, CONF_UID, DOMAIN
 from custom_components.iwfcam.protocol import IWFCamClient
 from custom_components.iwfcam.protocol.firmware import (
     FirmwareError,
@@ -46,6 +48,8 @@ from custom_components.iwfcam.protocol.info import async_query_device_info
 from .fakecam import FakeCam, FakeCamConfig
 
 UID = "BH1-FAKE-0001"
+UPLOAD_ID = "0b6f2c3e-8c1d-4f57-9a55-2f1d0c7e9a11"  # the file selector only accepts UUIDs
+UNKNOWN_UPLOAD_ID = "1c6f2c3e-8c1d-4f57-9a55-2f1d0c7e9a22"
 PREFIX = "iwfcam_bh1_fake_0001"
 # Firmware entities live on the "<camera> Firmware" sub-device, so a fresh install
 # derives their entity ids from that device name (existing registry ids are kept).
@@ -418,6 +422,76 @@ async def test_options_flow_firmware_path(hass: HomeAssistant, tmp_path: Path) -
         )
         assert good["data"][CONF_FIRMWARE_FILE] == str(tmp_path / "own.bin")
         await hass.async_block_till_done()
+
+
+def fake_upload(hass: HomeAssistant, tmp_path: Path, content: bytes, file_id: str = UPLOAD_ID) -> str:
+    """Register an uploaded file the way the file_upload integration does and return its id.
+
+    Mirrors Home Assistant's own file_upload data layout (temp dir / file id / name),
+    without starting the HTTP view.
+    """
+    data = FileUploadData(tmp_path / "uploads", {file_id: "image.bin"})
+    hass.data[FILE_UPLOAD_DATA] = data
+    (data.temp_dir / file_id).mkdir(parents=True)
+    data.file_path(file_id).write_bytes(content)
+    return file_id
+
+
+async def open_firmware_step(hass: HomeAssistant, entry: MockConfigEntry) -> dict:
+    """Open the options flow on its firmware step."""
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    return await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "firmware"})
+
+
+async def test_uploaded_image_is_stored_and_flashed(hass: HomeAssistant, tmp_path: Path) -> None:
+    image = make_image(b"uploaded body" * 30)
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (fake, entry):
+        form = await open_firmware_step(hass, entry)
+        file_id = fake_upload(hass, tmp_path, image)
+        # Both fields given: the upload wins over the (disallowed) path.
+        done = await hass.config_entries.options.async_configure(
+            form["flow_id"], {CONF_FIRMWARE_UPLOAD: file_id, CONF_FIRMWARE_FILE: "/nonexistent-dir/x.bin"}
+        )
+        stored = tmp_path / "iwfcam_firmware" / f"custom_{entry.entry_id}.bin"
+        assert done["data"][CONF_FIRMWARE_FILE] == str(stored)
+        assert CONF_FIRMWARE_UPLOAD not in done["data"]
+        assert stored.read_bytes() == image
+        assert not (tmp_path / "uploads" / file_id).exists()  # the temp upload is gone
+        await hass.async_block_till_done()
+        await hass.services.async_call(
+            "select", "select_option", {"entity_id": SOURCE, "option": "file"}, blocking=True
+        )
+        await arm(hass)
+        got = await flash(hass, fake, hass.services.async_call("button", "press", {"entity_id": FLASH}, blocking=True))
+        assert got == image
+
+
+async def test_invalid_upload_is_rejected_and_not_stored(hass: HomeAssistant, tmp_path: Path) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (_, entry):
+        form = await open_firmware_step(hass, entry)
+        file_id = fake_upload(hass, tmp_path, make_image(bad_body_crc=True))
+        bad = await hass.config_entries.options.async_configure(form["flow_id"], {CONF_FIRMWARE_UPLOAD: file_id})
+        assert bad["type"] == "form"
+        assert bad["errors"] == {CONF_FIRMWARE_UPLOAD: "firmware_upload_invalid"}
+        assert not (tmp_path / "iwfcam_firmware" / f"custom_{entry.entry_id}.bin").exists()
+        unknown = await hass.config_entries.options.async_configure(
+            bad["flow_id"], {CONF_FIRMWARE_UPLOAD: UNKNOWN_UPLOAD_ID}
+        )
+        assert unknown["errors"] == {CONF_FIRMWARE_UPLOAD: "firmware_upload_missing"}
+
+
+async def test_removing_the_entry_deletes_the_stored_images(hass: HomeAssistant, tmp_path: Path) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (_, entry):
+        folder = tmp_path / "iwfcam_firmware"
+        folder.mkdir()
+        custom = folder / f"custom_{entry.entry_id}.bin"
+        restore = folder / f"restore_{entry.entry_id}.bin"
+        custom.write_bytes(make_image())
+        restore.write_bytes(make_image())
+        await hass.config_entries.async_remove(entry.entry_id)
+        await hass.async_block_till_done()
+        assert not custom.exists()
+        assert not restore.exists()
 
 
 async def test_raw_command_service_refuses_the_flash_command(hass: HomeAssistant, tmp_path: Path) -> None:

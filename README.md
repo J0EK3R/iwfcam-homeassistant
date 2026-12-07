@@ -118,8 +118,8 @@ Configure opens a menu: **Stream and session** (the options below) and **Change 
 
 ### Firmware update and restore (since 0.8.0)
 
-Configure -> **Firmware: local image** sets the path of an own firmware image for the `file` source of the Flash
-firmware button. Everything about checking, updating, restoring and the warnings is in
+Configure -> **Firmware: local image** uploads an own firmware image (or, as a fallback, sets its host path) for the
+`file` source of the Flash firmware button. Everything about checking, updating, restoring and the warnings is in
 [docs/firmware.md](docs/firmware.md). The integration contacts the vendor's update service only for this feature.
 
 ### Change the camera password
