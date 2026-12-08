@@ -233,23 +233,34 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
         a previous cache survives. ``FirmwareError`` for every failure.
         """
         async with self._stock_lock:
-            session = async_get_clientsession(self.hass)
-            found = known or await async_query_latest_official(session, params, UPDATE_URL, skip_normal=skip_normal)
-            if found is None:
-                if not self._no_offer_logged:  # once, not on every poll
-                    self._no_offer_logged = True
-                    _LOGGER.info("the update service offers no image, not even for the baseline version")
-                raise FirmwareError("the update service offers no image")
-            self._no_offer_logged = False
-            offer, query_params = found
-            if not force and self.stock is not None and self.stock.version == offer.version:
-                return  # this version is already cached
-            image = await async_download(session, query_params, offer, UPDATE_URL)  # verified inside
-            self.stock = await self.hass.async_add_executor_job(
-                write_stock_image, self.hass, self.config_entry.entry_id, image, offer.version
-            )
-            _LOGGER.debug("cached official firmware %s (%d bytes)", offer.version, len(image))
-            self.async_update_listeners()
+            await self._async_store_stock_locked(params, known, force=force, skip_normal=skip_normal)
+
+    async def _async_store_stock_locked(
+        self, params: UpdateParams, known: tuple[Offer, UpdateParams] | None, *, force: bool, skip_normal: bool = False
+    ) -> bytes | None:
+        """Body of :meth:`_async_store_stock`; the caller must hold ``_stock_lock``.
+
+        Returns the verified image that was just stored, or ``None`` when this
+        version was already cached and ``force`` is off (nothing was downloaded).
+        """
+        session = async_get_clientsession(self.hass)
+        found = known or await async_query_latest_official(session, params, UPDATE_URL, skip_normal=skip_normal)
+        if found is None:
+            if not self._no_offer_logged:  # once, not on every poll
+                self._no_offer_logged = True
+                _LOGGER.info("the update service offers no image, not even for the baseline version")
+            raise FirmwareError("the update service offers no image")
+        self._no_offer_logged = False
+        offer, query_params = found
+        if not force and self.stock is not None and self.stock.version == offer.version:
+            return None  # this version is already cached
+        image = await async_download(session, query_params, offer, UPDATE_URL)  # verified inside
+        self.stock = await self.hass.async_add_executor_job(
+            write_stock_image, self.hass, self.config_entry.entry_id, image, offer.version
+        )
+        _LOGGER.debug("cached official firmware %s (%d bytes)", offer.version, len(image))
+        self.async_update_listeners()
+        return image
 
     # ----------------------------------------------------------- flashing
 
@@ -297,13 +308,44 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
         )
 
     async def _async_official_image(self) -> bytes:
-        """Download the latest official image, verify it and keep it as the restore image."""
-        offer = self.data.offer if self.data else None
-        model = self._model()
-        if offer is None or not model:
-            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="firmware_no_update")
-        image = await async_download(async_get_clientsession(self.hass), parse_model(model), offer, UPDATE_URL)
+        """Return the cached latest official image, fetching it first when nothing is cached.
+
+        This is what the ``official`` source flashes: exactly the image the
+        "Saved firmware image" sensor reports. It does not depend on a pending
+        update offer, so it also works when the camera already runs the latest
+        version. Runs under ``_stock_lock`` so it cannot race the background
+        auto-cache or the download button; a concurrent download finishes first
+        and its result is then simply read back. The image is verified
+        (``verify_rbl``) before it is returned and also kept as the restore image.
+        Raises ``FirmwareError`` when there is no cache and the image cannot be
+        obtained (model unknown, vendor unreachable, failed verification).
+        """
+        async with self._stock_lock:
+            image = await self.hass.async_add_executor_job(self._read_cached_stock)
+            if image is None:
+                model = self._model()
+                if not model:
+                    raise FirmwareError("the camera model is not known yet")
+                image = await self._async_store_stock_locked(parse_model(model), None, force=True)
+            verify_rbl(image)  # never flash anything unchecked, even a cached file
         await self.hass.async_add_executor_job(_write_atomic, self.restore_path(), image)
+        return image
+
+    def _read_cached_stock(self) -> bytes | None:
+        """Bytes of the cached stock image, or ``None`` when absent or damaged (blocking, run in an executor).
+
+        Also refreshes ``self.stock`` from disk so it always describes the bytes returned.
+        """
+        stock = read_stock_image(self.hass, self.config_entry.entry_id)
+        if stock is None:
+            return None
+        try:
+            image = stock.path.read_bytes()
+        except OSError:
+            return None
+        if hashlib.sha256(image).hexdigest() != stock.sha256:  # changed between the check and the read
+            return None
+        self.stock = stock
         return image
 
     def _configured_file(self) -> Path:

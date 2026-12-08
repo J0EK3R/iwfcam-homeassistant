@@ -233,7 +233,7 @@
       "firmware_source": {
         "name": "Firmware-Quelle",
         "state": {
-          "official": "Neueste offizielle",
+          "official": "Neueste offizielle Firmware",
           "restore": "Gesichertes Original-Image (Wiederherstellung)",
           "file": "Lokale Image-Datei"
         }
@@ -272,9 +272,6 @@
     },
     "firmware_busy": {
       "message": "Es läuft bereits ein Firmware-Flash."
-    },
-    "firmware_no_update": {
-      "message": "Der Update-Dienst bietet keine neuere offizielle Firmware als die installierte an."
     },
     "firmware_no_restore": {
       "message": "Es gibt noch kein gesichertes Original-Image. Installieren Sie einmal ein offizielles Update; das heruntergeladene Image wird als Wiederherstellungs-Image behalten."

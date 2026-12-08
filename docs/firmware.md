@@ -53,16 +53,22 @@ version is already saved; only the download is skipped.
 
 If the update service cannot be reached or the download fails verification, nothing is written, the previous saved
 image stays and the firmware check carries on normally (the button reports the error). The saved image is only kept
-and displayed: it is a different file than the restore image and no flash source reads it automatically. To flash it,
-enter the path shown by the **Saved firmware image** sensor as the local image path in the options and use the `file`
-source. Removing the camera deletes the saved image.
+and displayed. The `official` source ("Latest official firmware") flashes exactly this saved image, see below.
+Removing the camera deletes the saved image.
 
 ## Update to the latest official firmware
 
 1. Switch on **Allow firmware flashing** (this is the confirmation that you accept the warning above).
-2. Press **Install** on the Firmware entity (or select `official` and press **Flash firmware**).
+2. Press **Install** on the Firmware entity (or select **Latest official firmware** in **Firmware source** and press
+   **Flash firmware**).
 
-Home Assistant downloads the image, checks it with the camera's own download-time checks (header CRC, length, body
+Since 0.13.0 this is a one-click action that needs no path and works whether or not a newer version is pending, also
+when the camera already runs the latest version. It flashes exactly the saved image reported by the **Saved firmware
+image** sensor. If nothing is saved yet, Home Assistant fetches it from the update service first (and saves it). Only
+when there is no saved image and the update service cannot be reached does the step fail with a message; nothing is
+sent to the camera then.
+
+Home Assistant uses the saved image, checks it with the camera's own download-time checks (header CRC, length, body
 CRC), keeps a copy as the **restore image**, serves it on the local network and sends the camera the trigger with
 the download address. The step waits until the camera has fetched the image (at most two minutes). Whether the
 camera accepts and applies it is not reported back; it reboots by itself. The versions are read again about two
@@ -81,9 +87,8 @@ firmware into a repository or share it: it belongs to the vendor.
 1. Select `restore` in **Firmware source**.
 2. Switch on **Allow firmware flashing**, press **Flash firmware**.
 
-If there is no restore image yet, the button fails with a message. Do an official update at least once **before**
-flashing a custom image. If the camera already runs the latest official version the update service has nothing
-newer to offer, so no restore image can be downloaded then (see the limitation below).
+If there is no restore image yet, the button fails with a message. Flash **Latest official firmware** at least once
+**before** flashing a custom image; this also works when the camera already runs the latest version.
 
 ## Flash an image of your own
 

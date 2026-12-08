@@ -185,3 +185,82 @@ async def test_disk_error_does_not_fail_the_poll_or_the_button(hass: HomeAssista
             assert hass.states.get(f"sensor.{FW_PREFIX}_firmware_version").state == "1.5.12"
             with pytest.raises(HomeAssistantError):
                 await hass.services.async_call("button", "press", {"entity_id": BUTTON}, blocking=True)
+
+
+# ---------------------------------------------------------- "official" source = the cached image
+
+
+async def flash_official(hass: HomeAssistant, fake, *, via_update_entity: bool = False) -> bytes | None:
+    """Arm flashing, flash the ``official`` source and return what the fake camera downloaded."""
+    from .test_firmware import ARM, FLASH, SOURCE, UPDATE, flash
+
+    fake.ota_urls.clear()
+    await hass.services.async_call(
+        "select", "select_option", {"entity_id": SOURCE, "option": "official"}, blocking=True
+    )
+    await hass.services.async_call("switch", "turn_on", {"entity_id": ARM}, blocking=True)
+    if via_update_entity:
+        call = hass.services.async_call("update", "install", {"entity_id": UPDATE}, blocking=True)
+    else:
+        call = hass.services.async_call("button", "press", {"entity_id": FLASH}, blocking=True)
+    return await flash(hass, fake, call)
+
+
+async def test_official_flashes_exactly_the_cached_stock_image(hass: HomeAssistant, tmp_path: Path) -> None:
+    cached = make_image(b"cached stock" * 30)
+    vendor = Vendor(cached)
+    async with firmware_setup(hass, tmp_path, vendor) as (fake, entry):
+        assert vendor.downloads == 1
+        stock = tmp_path / "iwfcam_firmware" / f"stock_{entry.entry_id}.bin"
+        assert stock.read_bytes() == cached
+        vendor.image = make_image(b"something newer" * 30)  # the vendor now serves other bytes
+        flashed = await flash_official(hass, fake)
+        assert flashed == stock.read_bytes() == cached  # the saved image, not a fresh download
+        assert vendor.downloads == 1  # already cached: no duplicate download
+
+
+async def test_official_fetches_when_nothing_is_cached_even_at_204(hass: HomeAssistant, tmp_path: Path) -> None:
+    image = make_image()
+    vendor = Vendor(image, offer=None)  # camera up to date and nothing offered at setup: nothing cached
+    async with firmware_setup(hass, tmp_path, vendor, model=INSTALLED_UP_TO_DATE) as (fake, entry):
+        assert vendor.downloads == 0 and stock_files(tmp_path) == []
+        vendor.latest = LATEST  # normal query -> 204, the baseline query -> the latest image
+        # (the update entity's Install is refused by Home Assistant core itself while versions are equal)
+        flashed = await flash_official(hass, fake)
+        assert flashed == image
+        assert vendor.downloads == 1
+        assert (tmp_path / "iwfcam_firmware" / f"stock_{entry.entry_id}.bin").read_bytes() == image
+        assert hass.states.get(SAVED).state == "1.5.14"  # the sensor now reports the flashed image
+
+
+async def test_official_with_unreachable_vendor_and_no_cache_sends_nothing(
+    hass: HomeAssistant, tmp_path: Path
+) -> None:
+    from homeassistant.exceptions import HomeAssistantError
+
+    async with firmware_setup(hass, tmp_path, Vendor(make_image(), status=500)) as (fake, _):
+        with pytest.raises(HomeAssistantError):
+            await flash_official(hass, fake)
+        assert fake.ota_urls == []  # nothing was sent to the camera
+        assert stock_files(tmp_path) == []
+
+
+async def test_official_uses_the_cache_while_the_vendor_is_down(hass: HomeAssistant, tmp_path: Path) -> None:
+    image = make_image()
+    vendor = Vendor(image)
+    async with firmware_setup(hass, tmp_path, vendor) as (fake, _):
+        vendor.status = 500
+        assert await flash_official(hass, fake) == image
+
+
+async def test_official_refuses_a_damaged_cache_it_cannot_replace(hass: HomeAssistant, tmp_path: Path) -> None:
+    from homeassistant.exceptions import HomeAssistantError
+
+    vendor = Vendor(make_image())
+    async with firmware_setup(hass, tmp_path, vendor) as (fake, entry):
+        stock = tmp_path / "iwfcam_firmware" / f"stock_{entry.entry_id}.bin"
+        stock.write_bytes(b"corrupted")  # no longer matches the version note
+        vendor.status = 500
+        with pytest.raises(HomeAssistantError):
+            await flash_official(hass, fake)
+        assert fake.ota_urls == []

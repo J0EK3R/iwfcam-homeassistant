@@ -233,7 +233,7 @@
       "firmware_source": {
         "name": "Firmware source",
         "state": {
-          "official": "Latest official",
+          "official": "Latest official firmware",
           "restore": "Saved stock image (restore)",
           "file": "Local image file"
         }
@@ -272,9 +272,6 @@
     },
     "firmware_busy": {
       "message": "A firmware flash is already running."
-    },
-    "firmware_no_update": {
-      "message": "The update service offers no newer official firmware than the installed one."
     },
     "firmware_no_restore": {
       "message": "There is no saved stock image yet. Install an official update once; the downloaded image is kept as the restore image."
