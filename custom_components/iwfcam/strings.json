@@ -154,6 +154,9 @@
       },
       "flash_firmware": {
         "name": "Flash firmware"
+      },
+      "download_firmware": {
+        "name": "Download firmware"
       }
     },
     "sensor": {
@@ -191,6 +194,9 @@
       },
       "firmware_variant": {
         "name": "Firmware variant"
+      },
+      "firmware_saved": {
+        "name": "Saved firmware image"
       }
     },
     "binary_sensor": {

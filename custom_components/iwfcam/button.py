@@ -34,7 +34,9 @@ async def async_setup_entry(
     async_add_entities(
         [IWFCamSyncTimeButton(coordinator), IWFCamFlipButton(coordinator), IWFCamMirrorButton(coordinator)]
     )
-    async_add_entities([IWFCamFlashButton(entry.runtime_data.firmware)])
+    async_add_entities(
+        [IWFCamFlashButton(entry.runtime_data.firmware), IWFCamDownloadFirmwareButton(entry.runtime_data.firmware)]
+    )
 
 
 class IWFCamSyncTimeButton(IWFCamEntity, ButtonEntity):
@@ -103,3 +105,22 @@ class IWFCamFlashButton(IWFCamFirmwareEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Flash the selected source (errors surface as Home Assistant errors)."""
         await self.coordinator.async_flash(self.coordinator.source)
+
+
+class IWFCamDownloadFirmwareButton(IWFCamFirmwareEntity, ButtonEntity):
+    """Fetches the latest official firmware image now and caches it on disk.
+
+    The same store logic as the automatic caching on the firmware poll, but it
+    downloads again even when that version is already cached. It flashes nothing.
+    """
+
+    _attr_translation_key = "download_firmware"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:download"
+
+    def __init__(self, coordinator: IWFCamFirmwareCoordinator) -> None:
+        super().__init__(coordinator, "download_firmware")
+
+    async def async_press(self) -> None:
+        """Refresh the cached image (errors surface as Home Assistant errors)."""
+        await self.coordinator.async_download_stock()

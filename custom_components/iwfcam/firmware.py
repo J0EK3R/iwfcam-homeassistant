@@ -20,12 +20,20 @@ camera (recovery only over the hardware UART). Flashing is therefore armed
 explicitly (a switch that falls back to off after every attempt) and always at
 the user's own risk. Only the latest official firmware is available: the vendor
 service has no list of older versions.
+
+Independently of flashing, the coordinator keeps the latest official image
+cached on disk (the "stock image", ``stock_<entry_id>.bin``): once per new
+version on the poll and on demand through the "Download firmware" button. The
+cached image is only stored and displayed; it is a separate file from the
+restore image and no flash source reads it (point the ``file`` source at it).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import logging
 import os
 import tempfile
@@ -60,8 +68,10 @@ from .protocol.client import IWFCamClient, local_ip_for
 from .protocol.firmware import (
     FirmwareError,
     Offer,
+    UpdateParams,
     async_download,
     async_query_latest,
+    async_query_latest_official,
     installed_version,
     is_custom_model,
     parse_model,
@@ -85,6 +95,16 @@ class FirmwareInfo:
     offer: Offer | None = None  # the newer official upgrade, None when up to date or unknown
 
 
+@dataclass(frozen=True, slots=True)
+class StockImage:
+    """The cached latest official image of one camera."""
+
+    version: str  # dotted version the image was downloaded for, e.g. "1.5.12"
+    path: Path  # where the image lives (``stock_<entry_id>.bin``)
+    size: int  # image size in bytes
+    sha256: str  # hex SHA-256 of the image
+
+
 class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
     """Knows installed vs latest official firmware and flashes images (see module docstring)."""
 
@@ -106,6 +126,9 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
         self.armed = False  # flashing is refused until the user arms it explicitly
         self.flashing = False  # a flash is running
         self._lock = asyncio.Lock()
+        self.stock: StockImage | None = None  # cached latest official image (None = nothing cached)
+        self._stock_loaded = False  # the cache on disk has been read once
+        self._stock_lock = asyncio.Lock()  # serialises poll and button downloads
 
     # ----------------------------------------------------------- state
 
@@ -119,12 +142,19 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
         """Where the restore image of this camera is kept (never inside the repository)."""
         return Path(self.hass.config.path(FIRMWARE_DIR, f"restore_{self.config_entry.entry_id}.bin"))
 
+    def stock_path(self) -> Path:
+        """Where the cached latest official image is kept (separate from the restore image)."""
+        return stock_image_path(self.hass, self.config_entry.entry_id)
+
     async def _async_update_data(self) -> FirmwareInfo:
         """Compare the installed version with the latest official one.
 
         A vendor server that cannot be reached is no error: the installed version
         stays visible and the latest version becomes unknown.
         """
+        if not self._stock_loaded:
+            self.stock = await self.hass.async_add_executor_job(read_stock_image, self.hass, self.config_entry.entry_id)
+            self._stock_loaded = True
         model = self._model()
         if not model:
             return FirmwareInfo()
@@ -140,6 +170,8 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
         except FirmwareError as err:
             _LOGGER.debug("no answer from the update service: %s", err)
             return FirmwareInfo(model=model, installed=installed, custom=custom)
+        # Keep the latest official image on disk (never fails the poll).
+        await self._async_auto_cache(params, (offer, params) if offer else None)  # no offer: 204 was just seen
         # No offer = nothing newer than the installed version: the camera is up to date.
         return FirmwareInfo(
             model=model,
@@ -148,6 +180,58 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
             latest=offer.version if offer else installed,
             offer=offer,
         )
+
+    # ----------------------------------------------------------- stock image cache
+
+    async def _async_auto_cache(self, params: UpdateParams, known: tuple[Offer, UpdateParams] | None) -> None:
+        """Cache the latest official image on a poll; any failure is logged, the old cache stays."""
+        try:
+            await self._async_store_stock(params, known, force=False, skip_normal=True)
+        except FirmwareError as err:
+            _LOGGER.debug("latest official image not cached: %s", err)
+
+    async def async_download_stock(self) -> None:
+        """Fetch the latest official image now, even when this version is cached (the button).
+
+        Raises ``HomeAssistantError`` when the camera model is unknown, the
+        vendor cannot be reached or the image fails verification.
+        """
+        model = self._model()
+        try:
+            if not model:
+                raise FirmwareError("the camera model is not known yet")
+            await self._async_store_stock(parse_model(model), None, force=True)
+        except FirmwareError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="firmware_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
+
+    async def _async_store_stock(
+        self, params: UpdateParams, known: tuple[Offer, UpdateParams] | None, *, force: bool, skip_normal: bool = False
+    ) -> None:
+        """Download, verify and store the latest official image unless this version is cached.
+
+        ``known`` is an offer the poll already has (saves a query); otherwise the
+        latest offer is looked up (``skip_normal``: the poll just saw 204), with a lowered CurrVer when the camera is up
+        to date. Nothing is written when the download or verification fails, so
+        a previous cache survives. ``FirmwareError`` for every failure.
+        """
+        async with self._stock_lock:
+            session = async_get_clientsession(self.hass)
+            found = known or await async_query_latest_official(session, params, UPDATE_URL, skip_normal=skip_normal)
+            if found is None:
+                raise FirmwareError("the update service offers no image")
+            offer, query_params = found
+            if not force and self.stock is not None and self.stock.version == offer.version:
+                return  # this version is already cached
+            image = await async_download(session, query_params, offer, UPDATE_URL)  # verified inside
+            self.stock = await self.hass.async_add_executor_job(
+                write_stock_image, self.hass, self.config_entry.entry_id, image, offer.version
+            )
+            _LOGGER.debug("cached official firmware %s (%d bytes)", offer.version, len(image))
+            self.async_update_listeners()
 
     # ----------------------------------------------------------- flashing
 
@@ -320,11 +404,56 @@ def store_uploaded_image(hass: HomeAssistant, entry_id: str, file_id: str) -> Pa
     return target
 
 
+def stock_image_path(hass: HomeAssistant, entry_id: str) -> Path:
+    """Where the cached latest official image of an entry is kept."""
+    return Path(hass.config.path(FIRMWARE_DIR, f"stock_{entry_id}.bin"))
+
+
+def _stock_meta_path(hass: HomeAssistant, entry_id: str) -> Path:
+    """The small JSON file next to the stock image that remembers which version it is."""
+    return Path(hass.config.path(FIRMWARE_DIR, f"stock_{entry_id}.json"))
+
+
+def write_stock_image(hass: HomeAssistant, entry_id: str, image: bytes, version: str) -> StockImage:
+    """Store a verified stock image and its version note atomically (blocking, run in an executor).
+
+    The image is written first and the note second: a crash in between leaves an
+    image without a matching note, which :func:`read_stock_image` ignores.
+    """
+    path = stock_image_path(hass, entry_id)
+    digest = hashlib.sha256(image).hexdigest()
+    meta = {"version": version, "size": len(image), "sha256": digest}
+    _write_atomic(path, image)
+    _write_atomic(_stock_meta_path(hass, entry_id), json.dumps(meta).encode())
+    return StockImage(version=version, path=path, size=len(image), sha256=digest)
+
+
+def read_stock_image(hass: HomeAssistant, entry_id: str) -> StockImage | None:
+    """Read back the cached stock image (blocking, run in an executor).
+
+    ``None`` when there is no image, no readable version note, or the file does
+    not match the note (size or SHA-256), e.g. after a manual edit.
+    """
+    path = stock_image_path(hass, entry_id)
+    try:
+        meta = json.loads(_stock_meta_path(hass, entry_id).read_text())
+        image = path.read_bytes()
+        version, size, digest = str(meta["version"]), int(meta["size"]), str(meta["sha256"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if len(image) != size or hashlib.sha256(image).hexdigest() != digest:
+        return None
+    return StockImage(version=version, path=path, size=size, sha256=digest)
+
+
 def remove_restore_image(hass: HomeAssistant, entry_id: str) -> None:
-    """Delete the saved restore and uploaded custom images of a removed camera entry.
+    """Delete the saved restore, stock and uploaded custom images of a removed camera entry.
 
     Blocking, run in an executor.
     """
+    for stock_file in (stock_image_path(hass, entry_id), _stock_meta_path(hass, entry_id)):
+        with contextlib.suppress(OSError):
+            stock_file.unlink()
     with contextlib.suppress(OSError):
         Path(hass.config.path(FIRMWARE_DIR, f"restore_{entry_id}.bin")).unlink()
     with contextlib.suppress(OSError):

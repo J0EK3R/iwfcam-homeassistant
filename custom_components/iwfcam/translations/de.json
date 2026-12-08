@@ -154,6 +154,9 @@
       },
       "flash_firmware": {
         "name": "Firmware flashen"
+      },
+      "download_firmware": {
+        "name": "Firmware herunterladen"
       }
     },
     "sensor": {
@@ -191,6 +194,9 @@
       },
       "firmware_variant": {
         "name": "Firmware-Variante"
+      },
+      "firmware_saved": {
+        "name": "Gespeichertes Firmware-Abbild"
       }
     },
     "binary_sensor": {

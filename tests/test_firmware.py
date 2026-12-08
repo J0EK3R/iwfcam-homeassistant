@@ -151,7 +151,9 @@ class Vendor:
             "ReleaseTime": "2026-01-01",
         }
     )
+    latest: dict | None = None  # CurrVer-aware mode: offered only to a non-zero CurrVer below its UpkVerCode
     status: int = 200  # HTTP status of the query (500 = service down)
+    downloads: int = 0  # number of image downloads served
     queries: list[dict] = field(default_factory=list)
     hosts: list[str] = field(default_factory=list)
     url: str = ""
@@ -161,11 +163,17 @@ class Vendor:
         self.hosts.append(request.headers["Host"])
         if self.status != 200:
             return web.Response(status=self.status)
+        if self.latest is not None:
+            curr = int(request.query["CurrVer"])
+            if curr == 0 or curr >= self.latest["UpkVerCode"]:
+                return web.json_response({"statusCode": 204})
+            return web.json_response({"statusCode": 200, "data": self.latest})
         if self.offer is None:
             return web.json_response({"statusCode": 204})
         return web.json_response({"statusCode": 200, "data": self.offer})
 
     async def download(self, request: web.Request) -> web.Response:
+        self.downloads += 1
         return web.Response(body=self.image)
 
 
@@ -357,7 +365,7 @@ async def test_sources_route_correctly(hass: HomeAssistant, tmp_path: Path) -> N
     own_path.write_bytes(own)
     options = {CONF_FIRMWARE_FILE: str(own_path)}
     async with firmware_setup(hass, tmp_path, Vendor(official), options=options) as (fake, entry):
-        entry.runtime_data.firmware.restore_path().parent.mkdir(parents=True)
+        entry.runtime_data.firmware.restore_path().parent.mkdir(parents=True, exist_ok=True)
         entry.runtime_data.firmware.restore_path().write_bytes(restore)
 
         async def press(source: str) -> bytes | None:
@@ -483,15 +491,18 @@ async def test_invalid_upload_is_rejected_and_not_stored(hass: HomeAssistant, tm
 async def test_removing_the_entry_deletes_the_stored_images(hass: HomeAssistant, tmp_path: Path) -> None:
     async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (_, entry):
         folder = tmp_path / "iwfcam_firmware"
-        folder.mkdir()
+        folder.mkdir(exist_ok=True)  # the stock image cache may have created it
         custom = folder / f"custom_{entry.entry_id}.bin"
         restore = folder / f"restore_{entry.entry_id}.bin"
+        stock = folder / f"stock_{entry.entry_id}.bin"
         custom.write_bytes(make_image())
         restore.write_bytes(make_image())
+        stock.write_bytes(make_image())
         await hass.config_entries.async_remove(entry.entry_id)
         await hass.async_block_till_done()
         assert not custom.exists()
         assert not restore.exists()
+        assert not stock.exists()
 
 
 async def test_raw_command_service_refuses_the_flash_command(hass: HomeAssistant, tmp_path: Path) -> None:
@@ -523,7 +534,8 @@ async def test_firmware_entities_live_on_linked_firmware_device(hass: HomeAssist
         assert camera is not None and fw_dev is not None and camera.id != fw_dev.id
         assert fw_dev.via_device_id == camera.id  # linked under the camera device
         assert fw_dev.name == f"iWFCam {UID} Firmware"
-        for entity_id in [UPDATE, CUSTOM, SOURCE, ARM, FLASH, *sensors]:
+        extras = [f"button.{FW_PREFIX}_download_firmware", f"sensor.{FW_PREFIX}_saved_firmware_image"]
+        for entity_id in [UPDATE, CUSTOM, SOURCE, ARM, FLASH, *sensors, *extras]:
             assert ent_reg.async_get(entity_id).device_id == fw_dev.id, entity_id
         # Everything that is not firmware stays on the camera device.
         on_camera = [e for e in er.async_entries_for_device(ent_reg, camera.id)]
@@ -536,4 +548,5 @@ async def test_firmware_entities_live_on_linked_firmware_device(hass: HomeAssist
             ARM,
             FLASH,
             *sensors,
+            *extras,
         }

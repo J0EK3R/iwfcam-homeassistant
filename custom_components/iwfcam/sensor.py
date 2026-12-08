@@ -174,6 +174,7 @@ async def async_setup_entry(
     async_add_entities(IWFCamStatusSensor(status_coordinator, desc) for desc in STATUS_SENSORS)
     firmware = entry.runtime_data.firmware
     async_add_entities(IWFCamFirmwareSensor(firmware, desc) for desc in FIRMWARE_SENSORS)
+    async_add_entities([IWFCamStockImageSensor(firmware)])
 
 
 class IWFCamSensor(IWFCamEntity, SensorEntity):
@@ -236,3 +237,37 @@ class IWFCamFirmwareSensor(IWFCamFirmwareEntity, SensorEntity):
     def available(self) -> bool:
         """Available only while this value is known."""
         return self.native_value is not None
+
+
+class IWFCamStockImageSensor(IWFCamFirmwareEntity, SensorEntity):
+    """The version of the cached latest official firmware image.
+
+    State = dotted version (e.g. ``1.5.12``); the attributes name the file the
+    image is kept in (``path``), its ``size`` in bytes and its ``sha256``, so the
+    ``file`` flash source can be pointed at it. Unavailable while nothing is cached.
+    """
+
+    _attr_translation_key = "firmware_saved"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: IWFCamFirmwareCoordinator) -> None:
+        super().__init__(coordinator, "firmware_saved")
+
+    @property
+    def native_value(self) -> str | None:
+        """Cached version, None when nothing is cached."""
+        stock = self.coordinator.stock
+        return stock.version if stock else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str | int] | None:
+        """Path, size and SHA-256 of the cached image."""
+        stock = self.coordinator.stock
+        if stock is None:
+            return None
+        return {"path": str(stock.path), "size": stock.size, "sha256": stock.sha256}
+
+    @property
+    def available(self) -> bool:
+        """Available only while an image is cached."""
+        return self.coordinator.stock is not None

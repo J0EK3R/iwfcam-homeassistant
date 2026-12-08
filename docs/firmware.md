@@ -24,6 +24,8 @@ Per camera (Settings -> Devices & services -> iWFCam -> the camera). Since 0.10.
 | Firmware version, Latest official firmware version, Firmware model, Firmware variant (sensors, diagnostic) | Always-visible readouts (the update entity hides its versions when up to date). Installed and latest version are dotted (`1.5.12`); the latest one is unavailable while the update service is unreachable. The model is the full string (`1.5.12 A BH&C`); the variant is its middle token, shown as `stock` for `A` and unchanged otherwise (single or multi character, e.g. `B` or `C01`). No extra network requests. |
 | Firmware source (select, config) | Which source the **Flash firmware** button uses: `official`, `restore` or `file`. |
 | Flash firmware (button, config) | Flashes the selected source. |
+| Saved firmware image (sensor, diagnostic) | The version of the latest official image kept on disk (e.g. `1.5.12`), with the attributes `path`, `size` and `sha256`. Unavailable while nothing is cached. See "Saved official image" below. |
+| Download firmware (button, config) | Fetches the latest official image now and (re)stores it, even when that version is already saved. Flashes nothing. |
 | Allow firmware flashing (switch, config) | The confirmation. Off by default; **Install** and **Flash firmware** are refused until it is on, and it switches itself off after every flash attempt (successful or not). |
 
 ## Check the firmware
@@ -31,6 +33,25 @@ Per camera (Settings -> Devices & services -> iWFCam -> the camera). Since 0.10.
 The Firmware entity looks up the latest official version every 6 hours. It shows `installed_version`, `latest_version` and the
 release note. When the update service cannot be reached the installed version stays visible and the latest version is
 `unknown`; this is no error.
+
+## Saved official image (since 0.12.0)
+
+Home Assistant always keeps the latest official image of each camera on disk, also when the camera is already up to
+date, so there is an image to flash-test. On every firmware check (every 6 hours and at startup) the integration
+looks up the latest official version; when it is not yet saved, the image is downloaded, verified like any other
+image (header and body CRC32) and stored as `<config>/iwfcam_firmware/stock_<entry id>.bin` (mode 0600, written
+atomically) next to a small `stock_<entry id>.json` that remembers the version. A saved version is not downloaded
+again. The **Download firmware** button forces a fresh download now.
+
+An up-to-date camera gets no offer from the update service (answer 204). The latest version is then found by asking
+again as if the camera ran the old version `1.5.0` (the service rejects version 0); the model family is still derived
+from the camera's model string.
+
+If the update service cannot be reached or the download fails verification, nothing is written, the previous saved
+image stays and the firmware check carries on normally (the button reports the error). The saved image is only kept
+and displayed: it is a different file than the restore image and no flash source reads it automatically. To flash it,
+enter the path shown by the **Saved firmware image** sensor as the local image path in the options and use the `file`
+source. Removing the camera deletes the saved image.
 
 ## Update to the latest official firmware
 

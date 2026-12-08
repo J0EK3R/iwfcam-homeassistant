@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import binascii
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import aiohttp
 
@@ -54,6 +54,11 @@ _OTA_URL_FIELD_LEN = 0x98  # URL field at payload offset 0, NUL terminated
 
 # The middle token of a stock model string.
 STOCK_MIDDLE_TOKEN = "A"
+
+# Installed version the "latest regardless of installed version" query pretends
+# to run (1.5.0). It must be non-zero (the service answers 204 to CurrVer 0) and
+# below every real release; 1.5.0 is known to be answered with the latest offer.
+BASELINE_VERSION = (1 << 24) | (5 << 16)
 
 _MAX_MODEL_LEN = 60  # the vendor client cuts the model string head here
 _MAX_TAG_LEN = 7  # characters of the model tag that are used
@@ -285,3 +290,34 @@ async def async_download(
         raise FirmwareError(f"firmware download failed: {err}") from err
     verify_rbl(bytes(image))
     return bytes(image)
+
+
+async def async_query_latest_official(
+    session: aiohttp.ClientSession,
+    params: UpdateParams,
+    base_url: str = DEFAULT_UPDATE_URL,
+    *,
+    skip_normal: bool = False,
+) -> tuple[Offer, UpdateParams] | None:
+    """Find the latest official offer whatever version the camera runs.
+
+    The normal query (:func:`async_query_latest`) answers 204 for a camera that
+    is already up to date. In that case the query is repeated with the
+    installed version replaced by :data:`BASELINE_VERSION`, which makes the
+    service offer the latest release. The other parameters (model family) stay
+    those derived from the camera's model string.
+
+    Returns the offer together with the parameters of the query that produced
+    it (the download must be made with the same parameters), or ``None`` when
+    neither query yields an offer. ``skip_normal`` omits the first query for a
+    caller that has just made it and got 204. ``FirmwareError`` for server problems.
+    """
+    if not skip_normal:
+        offer = await async_query_latest(session, params, base_url)
+        if offer is not None:
+            return offer, params
+    lowered = replace(params, curr_ver=BASELINE_VERSION)
+    if lowered.curr_ver == params.curr_ver:
+        return None  # the camera already reports the baseline: nothing lower to ask with
+    offer = await async_query_latest(session, lowered, base_url)
+    return (offer, lowered) if offer is not None else None
