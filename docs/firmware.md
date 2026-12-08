@@ -19,7 +19,7 @@ Per camera (Settings -> Devices & services -> iWFCam -> the camera). Since 0.10.
 
 | Entity | What it does |
 | --- | --- |
-| Firmware (update) | Installed version (read from the camera) next to the latest official version, with the release note when the update service sends one. **Install** flashes the latest official image. |
+| Firmware (update) | Installed version (read from the camera) next to the latest official version, with the release note when the update service sends one. **Install** flashes the latest official image; Home Assistant shows it only while a newer official version is offered. |
 | Custom firmware (binary sensor, diagnostic) | On when the model string the camera reports has a middle token other than `A`, see below. |
 | Firmware version, Latest official firmware version, Firmware model, Firmware variant (sensors, diagnostic) | Always-visible readouts (the update entity hides its versions when up to date). Installed and latest version are dotted (`1.5.12`); the latest one is unavailable while the update service is unreachable. The model is the full string (`1.5.12 A BH&C`); the variant is its middle token, shown as `stock` for `A` and unchanged otherwise (single or multi character, e.g. `B` or `C01`). No extra network requests. |
 | Firmware source (select, config) | Which source the **Flash firmware** button uses: `official`, `restore` or `file`. |
@@ -59,12 +59,13 @@ Removing the camera deletes the saved image.
 ## Update to the latest official firmware
 
 1. Switch on **Allow firmware flashing** (this is the confirmation that you accept the warning above).
-2. Press **Install** on the Firmware entity (or select **Latest official firmware** in **Firmware source** and press
-   **Flash firmware**).
+2. Press **Install** on the Firmware entity. The Update card offers it only when a newer official version is
+   available. To (re)flash the latest official image at any time, including when the camera is already up to date,
+   select **Latest official firmware** in **Firmware source** and press **Flash firmware**.
 
-Since 0.13.0 this is a one-click action that needs no path and works whether or not a newer version is pending, also
-when the camera already runs the latest version. It flashes exactly the saved image reported by the **Saved firmware
-image** sensor. If nothing is saved yet, Home Assistant fetches it from the update service first (and saves it). Only
+Since 0.13.0 the **Flash firmware** route is a one-click action that needs no path and does not depend on a pending
+update. It flashes exactly the saved image reported by the **Saved firmware image**
+sensor. If nothing is saved yet, Home Assistant fetches it from the update service first (and saves it). Only
 when there is no saved image and the update service cannot be reached does the step fail with a message; nothing is
 sent to the camera then.
 
