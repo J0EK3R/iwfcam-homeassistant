@@ -6,8 +6,10 @@ are synthetic.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from pathlib import Path
+from unittest.mock import patch
 
 import aiohttp
 import pytest
@@ -81,9 +83,11 @@ async def test_cached_version_is_not_downloaded_again(hass: HomeAssistant, tmp_p
         assert vendor.downloads == 0  # offer was None at setup: nothing cached yet
         coordinator = entry.runtime_data.firmware
         await coordinator.async_refresh()
+        await hass.async_block_till_done(wait_background_tasks=True)
         assert vendor.downloads == 1
         await coordinator.async_refresh()
         await coordinator.async_refresh()
+        await hass.async_block_till_done(wait_background_tasks=True)
         assert vendor.downloads == 1  # same version: no second download
 
 
@@ -92,7 +96,7 @@ async def test_cache_survives_a_reload(hass: HomeAssistant, tmp_path: Path) -> N
     async with firmware_setup(hass, tmp_path, vendor) as (_, entry):
         assert vendor.downloads == 1
         await hass.config_entries.async_reload(entry.entry_id)
-        await hass.async_block_till_done()
+        await hass.async_block_till_done(wait_background_tasks=True)
         # The new coordinator reads the cache from disk instead of downloading again.
         assert vendor.downloads == 1
         assert hass.states.get(SAVED).state == "1.5.14"
@@ -158,3 +162,26 @@ async def test_removing_the_entry_deletes_the_stock_image(hass: HomeAssistant, t
         await hass.config_entries.async_remove(entry.entry_id)
         await hass.async_block_till_done()
         assert stock_files(tmp_path) == []
+
+
+async def test_setup_does_not_wait_for_a_stalled_download(hass: HomeAssistant, tmp_path: Path) -> None:
+    vendor = Vendor(make_image(), gate=asyncio.Event())  # the download hangs until the gate opens
+    async with firmware_setup(hass, tmp_path, vendor, wait_background=False) as (_, entry):
+        # Setup returned although the download is stalled; nothing is cached yet.
+        assert entry.state.value == "loaded"
+        assert hass.states.get(SAVED).state == "unavailable"
+        assert hass.states.get(f"sensor.{FW_PREFIX}_firmware_version").state == "1.5.12"
+        vendor.gate.set()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert hass.states.get(SAVED).state == "1.5.14"
+
+
+async def test_disk_error_does_not_fail_the_poll_or_the_button(hass: HomeAssistant, tmp_path: Path) -> None:
+    from homeassistant.exceptions import HomeAssistantError
+
+    with patch("custom_components.iwfcam.firmware.write_stock_image", side_effect=OSError("disk full")):
+        async with firmware_setup(hass, tmp_path, Vendor(make_image())):
+            assert hass.states.get(SAVED).state == "unavailable"
+            assert hass.states.get(f"sensor.{FW_PREFIX}_firmware_version").state == "1.5.12"
+            with pytest.raises(HomeAssistantError):
+                await hass.services.async_call("button", "press", {"entity_id": BUTTON}, blocking=True)

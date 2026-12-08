@@ -47,6 +47,10 @@ An up-to-date camera gets no offer from the update service (answer 204). The lat
 again as if the camera ran the old version `1.5.0` (the service rejects version 0); the model family is still derived
 from the camera's model string.
 
+The caching runs in the background, so it never delays the start of Home Assistant or of the camera entry. For an
+up-to-date camera every check sends two queries (the normal one answered 204, then the lowered one), even when that
+version is already saved; only the download is skipped.
+
 If the update service cannot be reached or the download fails verification, nothing is written, the previous saved
 image stays and the firmware check carries on normally (the button reports the error). The saved image is only kept
 and displayed: it is a different file than the restore image and no flash source reads it automatically. To flash it,

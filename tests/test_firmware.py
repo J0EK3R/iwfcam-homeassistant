@@ -154,6 +154,7 @@ class Vendor:
     latest: dict | None = None  # CurrVer-aware mode: offered only to a non-zero CurrVer below its UpkVerCode
     status: int = 200  # HTTP status of the query (500 = service down)
     downloads: int = 0  # number of image downloads served
+    gate: asyncio.Event | None = None  # when set, a download waits until the event is set
     queries: list[dict] = field(default_factory=list)
     hosts: list[str] = field(default_factory=list)
     url: str = ""
@@ -174,6 +175,8 @@ class Vendor:
 
     async def download(self, request: web.Request) -> web.Response:
         self.downloads += 1
+        if self.gate is not None:
+            await self.gate.wait()
         return web.Response(body=self.image)
 
 
@@ -238,6 +241,7 @@ async def firmware_setup(
     *,
     model: bytes = b"1.5.12 A BH&C,",
     options: dict | None = None,
+    wait_background: bool = True,
 ) -> AsyncIterator[tuple[FakeCam, MockConfigEntry]]:
     """Set up the integration against a FakeCam and the mock vendor; yields (camera, entry)."""
     fake = FakeCam(FakeCamConfig(model=model))
@@ -265,7 +269,8 @@ async def firmware_setup(
                 patch("custom_components.iwfcam.firmware.OTA_GRACE_SECONDS", 0.05),
             ):
                 assert await hass.config_entries.async_setup(entry.entry_id)
-                await hass.async_block_till_done()
+                # The stock image is cached by a background task: wait for it unless the test wants it stalled.
+                await hass.async_block_till_done(wait_background_tasks=wait_background)
                 yield fake, entry
         finally:
             if entry.state is ConfigEntryState.LOADED:

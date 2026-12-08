@@ -129,6 +129,8 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
         self.stock: StockImage | None = None  # cached latest official image (None = nothing cached)
         self._stock_loaded = False  # the cache on disk has been read once
         self._stock_lock = asyncio.Lock()  # serialises poll and button downloads
+        self._cache_task: asyncio.Task | None = None  # background auto-cache run of the last poll
+        self._no_offer_logged = False  # the "service offers no image" note was logged once
 
     # ----------------------------------------------------------- state
 
@@ -170,8 +172,9 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
         except FirmwareError as err:
             _LOGGER.debug("no answer from the update service: %s", err)
             return FirmwareInfo(model=model, installed=installed, custom=custom)
-        # Keep the latest official image on disk (never fails the poll).
-        await self._async_auto_cache(params, (offer, params) if offer else None)  # no offer: 204 was just seen
+        # Keep the latest official image on disk, in the background: the poll (and the entry
+        # setup that awaits the first poll) must not wait for a slow vendor download.
+        self._schedule_auto_cache(params, (offer, params) if offer else None)  # no offer: 204 was just seen
         # No offer = nothing newer than the installed version: the camera is up to date.
         return FirmwareInfo(
             model=model,
@@ -183,11 +186,22 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
 
     # ----------------------------------------------------------- stock image cache
 
+    def _schedule_auto_cache(self, params: UpdateParams, known: tuple[Offer, UpdateParams] | None) -> None:
+        """Start the automatic caching as a background task unless the previous run is still going.
+
+        The task belongs to the config entry, so unloading the entry cancels it.
+        """
+        if self._cache_task is not None and not self._cache_task.done():
+            return
+        self._cache_task = self.config_entry.async_create_background_task(
+            self.hass, self._async_auto_cache(params, known), f"{DOMAIN} cache official firmware"
+        )
+
     async def _async_auto_cache(self, params: UpdateParams, known: tuple[Offer, UpdateParams] | None) -> None:
-        """Cache the latest official image on a poll; any failure is logged, the old cache stays."""
+        """Cache the latest official image after a poll; any failure is logged, the old cache stays."""
         try:
             await self._async_store_stock(params, known, force=False, skip_normal=True)
-        except FirmwareError as err:
+        except (FirmwareError, OSError) as err:
             _LOGGER.debug("latest official image not cached: %s", err)
 
     async def async_download_stock(self) -> None:
@@ -201,11 +215,11 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
             if not model:
                 raise FirmwareError("the camera model is not known yet")
             await self._async_store_stock(parse_model(model), None, force=True)
-        except FirmwareError as err:
+        except (FirmwareError, OSError) as err:  # OSError: disk full, read-only folder
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="firmware_failed",
-                translation_placeholders={"error": str(err)},
+                translation_placeholders={"error": str(err) or type(err).__name__},
             ) from err
 
     async def _async_store_stock(
@@ -222,7 +236,11 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
             session = async_get_clientsession(self.hass)
             found = known or await async_query_latest_official(session, params, UPDATE_URL, skip_normal=skip_normal)
             if found is None:
+                if not self._no_offer_logged:  # once, not on every poll
+                    self._no_offer_logged = True
+                    _LOGGER.info("the update service offers no image, not even for the baseline version")
                 raise FirmwareError("the update service offers no image")
+            self._no_offer_logged = False
             offer, query_params = found
             if not force and self.stock is not None and self.stock.version == offer.version:
                 return  # this version is already cached
