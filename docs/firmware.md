@@ -116,6 +116,13 @@ token is not `A`; no particular letter is treated as "ours". Its state is `unkno
 model string has no middle token. The sensor and the Firmware entity both carry the model string as the attribute
 `model`.
 
+## Limitation: camera firmware must support URL-OTA
+
+Installing or restoring an image works by sending the camera a download URL (the OTA trigger); the camera then
+fetches the image itself. This only works with camera firmware that implements URL-based OTA. Some builds merely
+acknowledge the command and never download anything; Home Assistant then reports that the image was not fetched in
+time. For such cameras use the SD-card method instead (details to follow separately).
+
 ## Limitation: latest official only
 
 The vendor update service answers with the **single latest** upgrade for the version it is asked about. It has no

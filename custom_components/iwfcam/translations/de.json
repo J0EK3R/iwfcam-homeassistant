@@ -259,7 +259,7 @@
       "message": "Die Kameraeinstellung konnte nicht geändert werden: {error}"
     },
     "setting_not_acknowledged": {
-      "message": "Die Kamera hat den Befehl nicht bestätigt. Ihr Zustand ist unbekannt."
+      "message": "Die Kamera hat den Befehl nicht bestätigt. Ihr Zustand ist unbekannt. Manche Kamera-Firmware-Versionen unterstützen URL-basiertes OTA nicht und bestätigen den Befehl nur; nutzen Sie stattdessen die SD-Karten-Methode."
     },
     "setting_not_confirmed": {
       "message": "Die Kamera hat den Befehl bestätigt, aber den neuen Zustand nicht gemeldet."
@@ -286,7 +286,7 @@
       "message": "Es wurde keine lokale Netzwerkadresse zur Kamera gefunden."
     },
     "firmware_not_fetched": {
-      "message": "Die Kamera hat den Befehl bestätigt, das Image aber nicht rechtzeitig geladen. Ihr Zustand ist unbekannt."
+      "message": "Die Kamera hat den Befehl bestätigt, das Image aber nicht rechtzeitig geladen. Ihr Zustand ist unbekannt. Manche Kamera-Firmware-Versionen unterstützen URL-basiertes OTA nicht und bestätigen den Befehl nur; nutzen Sie stattdessen die SD-Karten-Methode."
     },
     "firmware_failed": {
       "message": "Firmware-Vorgang fehlgeschlagen: {error}"

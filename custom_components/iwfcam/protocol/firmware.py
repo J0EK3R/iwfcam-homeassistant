@@ -50,7 +50,9 @@ MAX_IMAGE_BYTES = 64 * 1024 * 1024
 CLASS_DEVICE = 0x1A
 SUB_OTA_TRIGGER = 3
 _OTA_PAYLOAD_LEN = 0xCC  # total payload length
-_OTA_URL_FIELD_LEN = 0x98  # URL field at payload offset 0, NUL terminated
+_OTA_URL_OFFSET = 4  # the URL starts after the opcode byte and 3 reserved bytes
+_OTA_URL_FIELD_LEN = 0x98  # size of the URL field (incl. the terminating NUL)
+_OTA_OPCODE_START = 0x01  # byte 0: start the download (0x00 would be a status poll)
 
 # The middle token of a stock model string.
 STOCK_MIDDLE_TOKEN = "A"
@@ -201,15 +203,18 @@ def verify_rbl(image: bytes) -> None:
 
 
 def build_ota_trigger_payload(url: str) -> bytes:
-    """Payload of the OTA trigger: the NUL terminated download URL, zero padded to 0xcc bytes.
+    """Payload of the OTA trigger (0xcc bytes): opcode, reserved bytes, URL at offset 4.
 
-    ``FirmwareError`` when the URL does not fit the URL field (152 bytes
-    including the terminating NUL).
+    Layout: byte 0 = ``0x01`` (start), bytes 1..3 = 0, the NUL terminated ASCII
+    URL at offset 4 (field of 0x98 bytes), the rest zero. ``FirmwareError`` when
+    the URL does not fit the URL field (152 bytes including the terminating NUL).
+    Only camera firmware builds that implement URL-based OTA act on it.
     """
     raw = url.encode("ascii")
     if len(raw) + 1 > _OTA_URL_FIELD_LEN:
         raise FirmwareError(f"OTA URL too long: at most {_OTA_URL_FIELD_LEN - 1} bytes fit")
-    return raw.ljust(_OTA_PAYLOAD_LEN, b"\x00")
+    head = bytes([_OTA_OPCODE_START, 0, 0, 0])
+    return (head + raw).ljust(_OTA_PAYLOAD_LEN, b"\x00")
 
 
 def _host_header(base_url: str) -> str:

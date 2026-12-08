@@ -364,8 +364,9 @@ class FakeCam:
             self._on_password_change(proto, rec, addr)
             return
         if (rec.cls, rec.sub) == (0x1A, 3):
-            # OTA trigger: remember the URL (NUL terminated at payload offset 0) and acknowledge.
-            self.ota_urls.append(rec.payload.split(b"\x00")[0].decode("ascii"))
+            # OTA trigger: byte 0 must be the start opcode 0x01; the URL is NUL terminated at offset 4.
+            if rec.payload[:1] == b"\x01":
+                self.ota_urls.append(rec.payload[4:].split(b"\x00")[0].decode("ascii"))
             self._send_control(proto, 0x1A, 0, b"", RECORD_CONTROL_RESPONSE)
             return
         if self._is_setting(rec.cls, rec.sub):

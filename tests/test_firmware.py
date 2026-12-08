@@ -129,8 +129,10 @@ def test_verify_rbl() -> None:
 def test_ota_trigger_payload() -> None:
     payload = build_ota_trigger_payload("http://192.0.2.1:8000/firmware.bin")
     assert len(payload) == 0xCC
-    assert payload.startswith(b"http://192.0.2.1:8000/firmware.bin\x00")
-    assert payload.rstrip(b"\x00") == b"http://192.0.2.1:8000/firmware.bin"
+    assert payload[:4] == b"\x01\x00\x00\x00"  # start opcode + 3 reserved bytes
+    assert payload[4:].startswith(b"http://192.0.2.1:8000/firmware.bin\x00")  # URL at offset 4
+    assert payload[4:].rstrip(b"\x00") == b"http://192.0.2.1:8000/firmware.bin"
+    assert build_ota_trigger_payload("h" * 151)[4:155] == b"h" * 151  # longest URL that fits
     with pytest.raises(FirmwareError, match="too long"):
         build_ota_trigger_payload("http://" + "a" * 200)
 

@@ -259,7 +259,7 @@
       "message": "The camera setting could not be changed: {error}"
     },
     "setting_not_acknowledged": {
-      "message": "The camera did not acknowledge the command. Its state is unknown."
+      "message": "The camera did not acknowledge the command. Its state is unknown. Some camera firmware builds do not support URL-based OTA at all and only acknowledge the command; use the SD-card method instead."
     },
     "setting_not_confirmed": {
       "message": "The camera acknowledged the command but did not report the new state."
@@ -286,7 +286,7 @@
       "message": "No local network address towards the camera was found."
     },
     "firmware_not_fetched": {
-      "message": "The camera acknowledged the command but did not download the image in time. Its state is unknown."
+      "message": "The camera acknowledged the command but did not download the image in time. Its state is unknown. Some camera firmware builds do not support URL-based OTA at all and only acknowledge the command; use the SD-card method instead."
     },
     "firmware_failed": {
       "message": "Firmware operation failed: {error}"
