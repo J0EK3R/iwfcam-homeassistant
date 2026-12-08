@@ -353,7 +353,7 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
         configured = str(self.config_entry.options.get(CONF_FIRMWARE_FILE) or "").strip()
         if not configured:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="firmware_no_file")
-        if not self.hass.config.is_allowed_path(configured):
+        if not is_allowed_firmware_path(self.hass, configured):
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
                 translation_key="firmware_path_not_allowed",
@@ -435,6 +435,25 @@ def _write_atomic(path: Path, data: bytes) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+def is_allowed_firmware_path(hass: HomeAssistant, path: str | os.PathLike[str]) -> bool:
+    """Whether a user-given firmware file path may be read.
+
+    Home Assistant's own allow-list (``is_allowed_path``) does not include the
+    integration's private ``iwfcam_firmware`` folder, so that folder is added
+    here. Both sides are resolved with ``os.path.realpath`` (``..`` and symlinks)
+    and compared with ``commonpath``, so traversal out of the folder is rejected.
+    Firmware is deliberately NOT kept in ``/config/www`` (served over HTTP).
+    """
+    if hass.config.is_allowed_path(str(path)):
+        return True
+    try:
+        base = os.path.realpath(hass.config.path(FIRMWARE_DIR))
+        target = os.path.realpath(str(path))
+        return os.path.commonpath([base, target]) == base
+    except ValueError:  # empty path or mixed drives
+        return False
 
 
 def custom_image_path(hass: HomeAssistant, entry_id: str) -> Path:

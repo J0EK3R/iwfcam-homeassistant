@@ -70,7 +70,7 @@ from .const import (
     MIN_IDLE_TIMEOUT,
 )
 from .coordinator import IWFCamConfigEntry
-from .firmware import store_uploaded_image
+from .firmware import is_allowed_firmware_path, store_uploaded_image
 from .protocol import (
     AuthError,
     CameraInfo,
@@ -423,7 +423,7 @@ class IWFCamOptionsFlow(OptionsFlow):
                     return self.async_create_entry(
                         data={**self.config_entry.options, CONF_FIRMWARE_FILE: str(stored)}
                     )
-            elif path and not self.hass.config.is_allowed_path(path):
+            elif path and not is_allowed_firmware_path(self.hass, path):
                 errors[CONF_FIRMWARE_FILE] = "firmware_path_not_allowed"
                 current = path
             else:

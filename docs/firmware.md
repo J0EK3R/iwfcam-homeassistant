@@ -99,8 +99,10 @@ nothing is stored) and kept in `<config>/iwfcam_firmware/custom_<entry id>.bin`;
 removing the camera entry deletes it.
 
 Fallback: instead of uploading, enter the path of a file on the Home Assistant host in **Image file path (fallback)**.
-The path must be inside one of Home Assistant's allowed directories (the config directory, or
-`allowlist_external_dirs`), for example `/config/iwfcam/custom.bin`. If both an upload and a path are given, the
+The path must be inside one of Home Assistant's allowed directories (`/config/www`, `/media` or
+`allowlist_external_dirs`) or inside the integration's own folder `<config>/iwfcam_firmware/` (where uploads are
+kept, so `/config/iwfcam_firmware/custom_<entry id>.bin` works without further setup; `..` and symlinks leaving
+that folder are refused). Do not put firmware in `/config/www`: that folder is served over HTTP. If both an upload and a path are given, the
 upload is used and the path is ignored.
 
 Then select `file` in **Firmware source**, switch on **Allow firmware flashing** and press **Flash firmware**. The

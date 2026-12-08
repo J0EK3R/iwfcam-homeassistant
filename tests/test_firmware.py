@@ -28,7 +28,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.iwfcam.const import CONF_FIRMWARE_FILE, CONF_FIRMWARE_UPLOAD, CONF_UID, DOMAIN
+from custom_components.iwfcam.const import CONF_FIRMWARE_FILE, CONF_FIRMWARE_UPLOAD, CONF_UID, DOMAIN, FIRMWARE_DIR
+from custom_components.iwfcam.firmware import is_allowed_firmware_path
 from custom_components.iwfcam.protocol import IWFCamClient
 from custom_components.iwfcam.protocol.firmware import (
     FirmwareError,
@@ -419,6 +420,65 @@ async def test_file_outside_allowed_paths_is_refused(hass: HomeAssistant, tmp_pa
         with pytest.raises(HomeAssistantError):
             await hass.services.async_call("button", "press", {"entity_id": FLASH}, blocking=True)
         assert fake.ota_urls == []
+
+
+def _use_real_allowed_dirs(hass: HomeAssistant, tmp_path: Path) -> None:
+    """Make HA's allow-list behave like production: the config directory itself is NOT allowed.
+
+    ``firmware_setup`` adds the temp dir to ``allowlist_external_dirs`` for convenience; real HA only
+    allows ``<config>/www``, ``/media`` and the user's ``allowlist_external_dirs``.
+    """
+    hass.config.allowlist_external_dirs.discard(str(tmp_path))
+    assert not hass.config.is_allowed_path(str(tmp_path / FIRMWARE_DIR / "custom_x.bin"))
+
+
+async def test_helper_follows_the_real_allowed_dirs_rule(hass: HomeAssistant, tmp_path: Path) -> None:
+    """Own folder accepted although HA refuses it; traversal and foreign paths stay refused."""
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())):
+        _use_real_allowed_dirs(hass, tmp_path)
+        own = tmp_path / FIRMWARE_DIR / "custom_x.bin"
+        assert is_allowed_firmware_path(hass, str(own))
+        assert not is_allowed_firmware_path(hass, str(tmp_path / FIRMWARE_DIR / ".." / "secrets.yaml"))
+        assert not is_allowed_firmware_path(hass, str(tmp_path / FIRMWARE_DIR / ".." / ".." / "etc" / "passwd"))
+        assert not is_allowed_firmware_path(hass, str(tmp_path / (FIRMWARE_DIR + "_evil") / "x.bin"))
+        assert not is_allowed_firmware_path(hass, "/nonexistent-dir/x.bin")
+        assert not is_allowed_firmware_path(hass, "")
+        shared = tmp_path / "shared"  # a user-allowed external dir, as in production
+        shared.mkdir()
+        hass.config.allowlist_external_dirs.add(str(shared))
+        assert is_allowed_firmware_path(hass, str(shared / "x.bin"))  # normally allowed
+
+
+async def test_symlink_out_of_own_folder_is_refused(hass: HomeAssistant, tmp_path: Path) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())):
+        _use_real_allowed_dirs(hass, tmp_path)
+        (tmp_path / FIRMWARE_DIR).mkdir(exist_ok=True)
+        (tmp_path / "secret.bin").write_bytes(b"x")
+        link = tmp_path / FIRMWARE_DIR / "link.bin"
+        link.symlink_to(tmp_path / "secret.bin")
+        assert not is_allowed_firmware_path(hass, str(link))
+
+
+async def test_stored_path_saves_and_flashes_with_real_rule(hass: HomeAssistant, tmp_path: Path) -> None:
+    """The integration's own stored path is accepted by the options flow and flashable (file source)."""
+    image = make_image(b"own stored" * 30)
+    stored = tmp_path / FIRMWARE_DIR / "custom_entry.bin"
+    stored.parent.mkdir()
+    stored.write_bytes(image)
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (fake, entry):
+        _use_real_allowed_dirs(hass, tmp_path)
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "firmware"})
+        done = await hass.config_entries.options.async_configure(result["flow_id"], {CONF_FIRMWARE_FILE: str(stored)})
+        assert done["type"] == "create_entry"
+        assert done["data"][CONF_FIRMWARE_FILE] == str(stored)
+        await hass.async_block_till_done()
+        await hass.services.async_call(
+            "select", "select_option", {"entity_id": SOURCE, "option": "file"}, blocking=True
+        )
+        await arm(hass)
+        sent = await flash(hass, fake, hass.services.async_call("button", "press", {"entity_id": FLASH}, blocking=True))
+        assert sent == image
 
 
 async def test_options_flow_firmware_path(hass: HomeAssistant, tmp_path: Path) -> None:
