@@ -420,3 +420,16 @@ async def test_writes_are_logged_as_tx(cam: FakeCam) -> None:
     await client.async_send_setting(6, 10)
     tx = [e for e in client.control_log if e.direction == "tx"]
     assert [(e.record.cls, e.record.sub) for e in tx] == [(6, 10)]
+
+
+async def test_ota_trigger_with_wrong_opcode_is_acked_but_not_recorded(cam: FakeCam, monkeypatch) -> None:
+    """A 0x1a/3 payload without the start opcode 0x01 (e.g. the old offset-0 layout) records no URL."""
+    # The old, wrong layout: the URL at offset 0 and no opcode byte.
+    old_layout = lambda url: url.encode("ascii").ljust(0xCC, b"\x00")  # noqa: E731
+    monkeypatch.setattr(client_mod, "build_ota_trigger_payload", old_layout)
+    client = _client(cam)
+    try:
+        await client.async_trigger_ota("http://192.0.2.1:8000/firmware.bin")  # acked, else it raises
+    finally:
+        await client.async_close()
+    assert cam.ota_urls == []  # the fake camera ignored the malformed request

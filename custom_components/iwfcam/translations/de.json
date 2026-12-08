@@ -259,7 +259,7 @@
       "message": "Die Kameraeinstellung konnte nicht geändert werden: {error}"
     },
     "setting_not_acknowledged": {
-      "message": "Die Kamera hat den Befehl nicht bestätigt. Ihr Zustand ist unbekannt. Manche Kamera-Firmware-Versionen unterstützen URL-basiertes OTA nicht und bestätigen den Befehl nur; nutzen Sie stattdessen die SD-Karten-Methode."
+      "message": "Die Kamera hat den Befehl nicht bestätigt. Ihr Zustand ist unbekannt."
     },
     "setting_not_confirmed": {
       "message": "Die Kamera hat den Befehl bestätigt, aber den neuen Zustand nicht gemeldet."
