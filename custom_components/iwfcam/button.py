@@ -1,4 +1,4 @@
-"""Buttons: set the camera clock, flip the picture, mirror the picture.
+"""Buttons: set the camera clock, flip the picture, mirror the picture, SD card format and refresh.
 
 The time is also set automatically at the start of every session; the sync
 button is handy for a camera whose internet access is blocked and that nobody
@@ -17,11 +17,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .coordinator import IWFCamConfigEntry, IWFCamCoordinator
-from .entity import IWFCamEntity, IWFCamFirmwareEntity, async_apply_setting
+from .const import DOMAIN
+from .coordinator import IWFCamConfigEntry, IWFCamCoordinator, IWFCamStatusCoordinator
+from .entity import IWFCamEntity, IWFCamFirmwareEntity, IWFCamRecordingsEntity, async_apply_setting
 from .firmware import IWFCamFirmwareCoordinator
 from .protocol import CameraNotFoundError, LoginError, SettingCommand
 from .protocol.settings import flip_command, mirror_command
+from .recordings import IWFCamRecordingsCoordinator
 
 
 async def async_setup_entry(
@@ -36,6 +38,13 @@ async def async_setup_entry(
     )
     async_add_entities(
         [IWFCamFlashButton(entry.runtime_data.firmware), IWFCamDownloadFirmwareButton(entry.runtime_data.firmware)]
+    )
+    recordings = entry.runtime_data.recordings
+    async_add_entities(
+        [
+            IWFCamFormatSdButton(recordings, entry.runtime_data.status_coordinator),
+            IWFCamRefreshRecordingsButton(recordings),
+        ]
     )
 
 
@@ -124,3 +133,47 @@ class IWFCamDownloadFirmwareButton(IWFCamFirmwareEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Refresh the cached image (errors surface as Home Assistant errors)."""
         await self.coordinator.async_download_stock()
+
+
+class IWFCamFormatSdButton(IWFCamRecordingsEntity, ButtonEntity):
+    """ERASES the SD card. Refused unless "Allow SD card format" is on, no format runs and a card is present.
+
+    The arming is consumed by every attempt, so each format needs its own confirmation. There is
+    deliberately no format service.
+    """
+
+    _attr_translation_key = "format_sd_card"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:sd"
+
+    def __init__(self, coordinator: IWFCamRecordingsCoordinator, status: IWFCamStatusCoordinator) -> None:
+        super().__init__(coordinator, "format_sd_card")
+        self._status = status
+
+    @property
+    def available(self) -> bool:
+        """Always available, so that a refused press explains itself."""
+        return True
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_format(self._status.async_refresh)
+
+
+class IWFCamRefreshRecordingsButton(IWFCamRecordingsEntity, ButtonEntity):
+    """Reads the recordings list now (it is read every 15 minutes otherwise)."""
+
+    _attr_translation_key = "refresh_recordings"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: IWFCamRecordingsCoordinator) -> None:
+        super().__init__(coordinator, "refresh_recordings")
+
+    @property
+    def available(self) -> bool:
+        """Always available: a failed list is the reason to press it again."""
+        return True
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_refresh()
+        if not self.coordinator.last_update_success:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_list_failed")

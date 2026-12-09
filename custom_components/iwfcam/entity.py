@@ -16,11 +16,16 @@ from .firmware import IWFCamFirmwareCoordinator
 from .protocol import (
     CameraNotFoundError,
     CameraStatus,
+    IrChange,
     IWFCamClient,
     LoginError,
+    SdMutation,
+    SdNoCardError,
+    SdValueError,
     SettingCommand,
     SettingNotAcknowledged,
 )
+from .recordings import IWFCamRecordingsCoordinator
 
 
 async def async_apply_setting(
@@ -49,6 +54,60 @@ async def async_apply_setting(
             translation_key="setting_failed",
             translation_placeholders={"error": str(err) or type(err).__name__},
         ) from err
+
+
+# Failures of an SD / schedule write that are reported to the user as translated errors.
+_SD_WRITE_ERRORS = (
+    SdValueError,
+    SdNoCardError,
+    SettingNotAcknowledged,
+    CameraNotFoundError,
+    LoginError,
+    OSError,
+    TimeoutError,
+)
+
+
+async def async_apply_sd_change(client: IWFCamClient, change: SdMutation) -> None:
+    """Change SD card record settings (read-modify-write) and require the read-back to agree.
+
+    Maps every failure to a translated ``HomeAssistantError``; a camera that acknowledged but
+    reports other values is ``setting_not_confirmed``. Derived from static analysis, not verified on
+    real hardware (see docs/sdcard.md).
+    """
+    try:
+        observed = await client.async_set_sd_config(change)
+    except _SD_WRITE_ERRORS as err:
+        raise _sd_error(err) from err
+    if not change.matches(observed):
+        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="setting_not_confirmed")
+
+
+async def async_apply_ir_change(client: IWFCamClient, change: IrChange) -> None:
+    """Change the night-vision schedule (read-modify-write) and require the read-back to agree.
+
+    Same error mapping as :func:`async_apply_sd_change`. Derived from static analysis, not verified
+    on real hardware.
+    """
+    try:
+        observed = await client.async_set_ir_schedule(change)
+    except _SD_WRITE_ERRORS as err:
+        raise _sd_error(err) from err
+    if not change.matches(observed):
+        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="setting_not_confirmed")
+
+
+def _sd_error(err: Exception) -> HomeAssistantError:
+    """Translate a failure of an SD / schedule write into a ``HomeAssistantError``."""
+    if isinstance(err, SdNoCardError):
+        return HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_no_card")
+    if isinstance(err, SettingNotAcknowledged):
+        return HomeAssistantError(translation_domain=DOMAIN, translation_key="setting_not_acknowledged")
+    return HomeAssistantError(
+        translation_domain=DOMAIN,
+        translation_key="setting_failed",
+        translation_placeholders={"error": str(err) or type(err).__name__},
+    )
 
 
 def _device_info(entry: ConfigEntry) -> DeviceInfo:
@@ -135,6 +194,22 @@ class IWFCamStatusEntity(CoordinatorEntity[IWFCamStatusCoordinator]):
     def _status_value(self):
         """The raw value of this entity from the merged status (None = unknown)."""
         raise NotImplementedError
+
+
+class IWFCamRecordingsEntity(CoordinatorEntity[IWFCamRecordingsCoordinator]):
+    """Entity of the recordings coordinator (recordings sensor, refresh button, format controls).
+
+    Unavailable while the list was never read successfully.
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: IWFCamRecordingsCoordinator, key: str) -> None:
+        super().__init__(coordinator)
+        entry = coordinator.config_entry
+        uid = entry.data.get(CONF_UID) or entry.entry_id
+        self._attr_unique_id = f"{uid}_{key}"
+        self._attr_device_info = _device_info(entry)
 
 
 class IWFCamFirmwareEntity(CoordinatorEntity[IWFCamFirmwareCoordinator]):

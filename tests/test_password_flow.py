@@ -240,8 +240,13 @@ async def test_secret_hygiene(hass: HomeAssistant, fake: FakeCam, caplog: pytest
         result = await _submit(hass, form, NEW)
         diag = await async_get_config_entry_diagnostics(hass, entry)
 
-        # No service other than the raw command exists, and it refuses the credential class.
-        assert list(hass.services.async_services_for_domain(DOMAIN)) == ["send_raw_command"]
+        # No service can change the password: only the raw command (which refuses the credential
+        # class) and the SD card / schedule services exist.
+        assert set(hass.services.async_services_for_domain(DOMAIN)) == {
+            "send_raw_command",
+            "list_recordings",
+            "set_ir_schedule",
+        }
         with pytest.raises(ServiceValidationError):
             await hass.services.async_call(
                 DOMAIN,

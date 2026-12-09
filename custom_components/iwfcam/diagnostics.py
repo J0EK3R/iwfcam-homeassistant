@@ -71,8 +71,14 @@ async def async_get_config_entry_diagnostics(
             # Payload of the stream parameter record (class 0 / sub 8..0xb).
             "stream_params_hex": client.stream_params.hex(" ") if client.stream_params else None,
         },
-        # Parsed status values; numbers only, no network names.
+        # Parsed status values; numbers only, no network names (includes the SD card capacity,
+        # record settings and the night-vision schedule words).
         "status": asdict(client.status),
+        # Only counts of the recordings, never their names.
+        "recordings": {
+            "count": len(entry.runtime_data.recordings.data.files) if entry.runtime_data.recordings.data else None,
+            "last_update_success": entry.runtime_data.recordings.last_update_success,
+        },
         "stats": asdict(client.stats),
         "control_log": [
             {

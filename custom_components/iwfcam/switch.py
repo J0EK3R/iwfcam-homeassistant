@@ -1,4 +1,4 @@
-"""Switches: night vision (IR) and the status LED of the camera.
+"""Switches: night vision (IR), the status LED, the record audio / loop settings and the format arming.
 
 Both are confirmed switches: the command is acknowledged by the camera, which
 then pushes its settings record; the switch shows what the camera reports, not
@@ -18,10 +18,17 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import IWFCamConfigEntry, IWFCamStatusCoordinator
-from .entity import IWFCamFirmwareEntity, IWFCamStatusEntity, async_apply_setting
+from .entity import (
+    IWFCamFirmwareEntity,
+    IWFCamRecordingsEntity,
+    IWFCamStatusEntity,
+    async_apply_sd_change,
+    async_apply_setting,
+)
 from .firmware import IWFCamFirmwareCoordinator
-from .protocol import SettingCommand
+from .protocol import SdMutation, SettingCommand
 from .protocol.settings import night_vision_command, status_led_command
+from .recordings import IWFCamRecordingsCoordinator
 
 
 async def async_setup_entry(
@@ -32,7 +39,11 @@ async def async_setup_entry(
     """Add the two switches of one camera."""
     coordinator = entry.runtime_data.status_coordinator
     async_add_entities([IWFCamNightVisionSwitch(coordinator), IWFCamStatusLedSwitch(coordinator)])
+    async_add_entities([IWFCamRecordAudioSwitch(coordinator), IWFCamRecordLoopSwitch(coordinator)])
     async_add_entities([IWFCamFirmwareArmSwitch(entry.runtime_data.firmware)])
+    recordings = entry.runtime_data.recordings
+    async_add_entities([IWFCamFormatArmSwitch(recordings)])
+    entry.async_on_unload(recordings.format_guard.disarm)  # cancel the expiry timer on unload
 
 
 class IWFCamSettingSwitch(IWFCamStatusEntity, SwitchEntity):
@@ -93,6 +104,98 @@ class IWFCamStatusLedSwitch(IWFCamSettingSwitch):
 
     def __init__(self, coordinator: IWFCamStatusCoordinator) -> None:
         super().__init__(coordinator, "status_led")
+
+
+class IWFCamSdSettingSwitch(IWFCamStatusEntity, SwitchEntity):
+    """Base of the SD card record settings (audio, loop): written by read-modify-write with read-back.
+
+    Derived from static analysis and not verified on real hardware (docs/sdcard.md).
+    """
+
+    _attr_entity_category = EntityCategory.CONFIG
+    # Shown in the attributes (translated): the write is not verified on real hardware yet.
+    _attr_extra_state_attributes = {"verification": "unverified"}
+    _field: str  # attribute of CameraStatus holding the state
+    _mutation: str  # keyword of SdMutation this switch sets
+
+    def _status_value(self) -> bool | None:
+        return getattr(self.coordinator.data, self._field, None)
+
+    @property
+    def is_on(self) -> bool | None:
+        """The state the camera reported last."""
+        return self._status_value()
+
+    async def _async_set(self, on: bool) -> None:
+        await async_apply_sd_change(self.coordinator.client, SdMutation(**{self._mutation: on}))
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await self._async_set(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._async_set(False)
+
+
+class IWFCamRecordAudioSwitch(IWFCamSdSettingSwitch):
+    """Record audio with the video (bRecVoice)."""
+
+    _attr_translation_key = "record_audio"
+    _attr_icon = "mdi:microphone"
+    _field = "rec_audio"
+    _mutation = "voice"
+
+    def __init__(self, coordinator: IWFCamStatusCoordinator) -> None:
+        super().__init__(coordinator, "record_audio")
+
+
+class IWFCamRecordLoopSwitch(IWFCamSdSettingSwitch):
+    """Overwrite the oldest recordings when the card is full (loop recording, bRecLoop)."""
+
+    _attr_translation_key = "record_loop"
+    _attr_icon = "mdi:backup-restore"
+    _field = "rec_loop"
+    _mutation = "loop"
+
+    def __init__(self, coordinator: IWFCamStatusCoordinator) -> None:
+        super().__init__(coordinator, "record_loop")
+
+
+class IWFCamFormatArmSwitch(IWFCamRecordingsEntity, SwitchEntity):
+    """Confirmation for the SD card format: off by default and off after restarts.
+
+    Turning it on allows ONE format for the next 60 seconds; it switches itself off when the time
+    runs out and after every format attempt. The "Format SD card" button refuses while it is off.
+    """
+
+    _attr_translation_key = "sd_format_armed"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_icon = "mdi:alert-octagon"
+
+    def __init__(self, coordinator: IWFCamRecordingsCoordinator) -> None:
+        super().__init__(coordinator, "sd_format_armed")
+
+    async def async_added_to_hass(self) -> None:
+        """Follow the arming state, which also changes by the expiry timer."""
+        await super().async_added_to_hass()
+        self.async_on_remove(self.coordinator.format_guard.add_listener(self.async_write_ha_state))
+
+    @property
+    def available(self) -> bool:
+        """Always available: arming does not need the list."""
+        return True
+
+    @property
+    def is_on(self) -> bool:
+        """True while a format is allowed."""
+        return self.coordinator.format_guard.armed
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Allow a format for the next 60 seconds."""
+        self.coordinator.format_guard.arm()
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Forbid the format again."""
+        self.coordinator.format_guard.disarm()
 
 
 class IWFCamFirmwareArmSwitch(IWFCamFirmwareEntity, SwitchEntity):

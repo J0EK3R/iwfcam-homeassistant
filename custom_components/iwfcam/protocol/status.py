@@ -32,6 +32,7 @@ from dataclasses import dataclass, fields
 
 from .control import build_control
 from .packet import ShortPacketError
+from .sdcard import CLASS_SD, SUB_SD_READ, SdConfig, parse_ir_schedule, parse_sd_config
 from .settings import (
     CLASS_SETTINGS,
     SUB_SETTINGS_READ,
@@ -52,6 +53,7 @@ SUB_POWER_READ = 0
 
 # The status requests the integration sends on its own (all of them reads).
 STATUS_READS: tuple[tuple[int, int], ...] = (
+    (CLASS_SD, SUB_SD_READ),
     (CLASS_POWER, SUB_POWER_READ),
     (CLASS_WIFI, SUB_WIFI),
     (CLASS_DEVICE_INFO, SUB_DEVICE_INFO),
@@ -109,6 +111,20 @@ class CameraStatus:
     status_led: bool | None = None  # status LEDs lit (settings record)
     brightness: int | None = None  # image brightness 0..100 (stream parameters)
     contrast: int | None = None  # image contrast 0..100 (stream parameters)
+    # SD card and record settings (class 0x0f / sub 0). Capacity and free space are MiB; a camera
+    # without a card reports 0 / 0 (known, not None).
+    sd_total_mib: int | None = None
+    sd_free_mib: int | None = None
+    sd_recording: bool | None = None  # a recording is in progress
+    rec_mode: int | None = None  # 0 off, 1 event, 2 schedule
+    rec_width: int | None = None
+    rec_height: int | None = None
+    rec_clip_minutes: int | None = None
+    rec_audio: bool | None = None
+    rec_loop: bool | None = None  # overwrite the oldest recordings when full
+    # Night-vision schedule (class 0x13 / sub 1, 40 byte record): mode and the three mask words.
+    ir_mode: int | None = None
+    ir_words: tuple[int, int, int] | None = None
 
     def merge(self, update: CameraStatus) -> bool:
         """Copy every known (not None) value of ``update`` over this status.
@@ -229,6 +245,25 @@ def parse_device_info(payload: bytes) -> DeviceVersions:
     return DeviceVersions(_dotted(payload[0x3C:0x40]), _dotted(payload[0x40:0x44]))
 
 
+# The settings record carries the IR schedule from offset 0x14 to 0x23.
+_IR_RECORD_MIN = 0x24
+
+
+def _sd_status(cfg: SdConfig) -> CameraStatus:
+    """The status fields of a decoded SD card record."""
+    return CameraStatus(
+        sd_total_mib=cfg.total_mib,
+        sd_free_mib=cfg.free_mib,
+        sd_recording=cfg.recording,
+        rec_mode=cfg.rec_mode,
+        rec_width=cfg.width,
+        rec_height=cfg.height,
+        rec_clip_minutes=cfg.rec_long,
+        rec_audio=cfg.voice,
+        rec_loop=cfg.loop,
+    )
+
+
 def decode_status_record(cls: int, sub: int, payload: bytes) -> CameraStatus | None:
     """Turn a control record into a partial :class:`CameraStatus`.
 
@@ -256,9 +291,17 @@ def decode_status_record(cls: int, sub: int, payload: bytes) -> CameraStatus | N
     if (cls, sub) == (CLASS_DEVICE_INFO, SUB_DEVICE_INFO):
         versions = parse_device_info(payload)
         return CameraStatus(hardware=versions.hardware, firmware=versions.firmware)
+    if (cls, sub) == (CLASS_SD, SUB_SD_READ):
+        if not payload:
+            return None  # the camera also sends an EMPTY acknowledgement: it carries no data
+        return _sd_status(parse_sd_config(payload))
     if (cls, sub) == (CLASS_SETTINGS, SUB_SETTINGS_READ):
         settings = parse_settings_record(payload)
-        return CameraStatus(night_vision=settings.night_vision, status_led=settings.status_led)
+        status = CameraStatus(night_vision=settings.night_vision, status_led=settings.status_led)
+        if len(payload) >= _IR_RECORD_MIN:  # the schedule fields exist in the 40 byte record only
+            schedule = parse_ir_schedule(payload)
+            status.ir_mode, status.ir_words = schedule.mode, schedule.words
+        return status
     if is_stream_params(cls, sub):
         params = parse_stream_params(payload)
         return CameraStatus(brightness=params.brightness, contrast=params.contrast)

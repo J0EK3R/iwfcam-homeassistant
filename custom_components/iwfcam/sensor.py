@@ -1,4 +1,4 @@
-"""Sensors: battery, voltage, Wi-Fi signal and the diagnostic session sensors."""
+"""Sensors: battery, voltage, Wi-Fi signal, SD card, recordings, night-vision schedule and diagnostics."""
 
 from __future__ import annotations
 
@@ -11,15 +11,17 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfElectricPotential
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfElectricPotential, UnitOfInformation
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
+from .const import RECORDINGS_ATTRIBUTE_LIMIT
 from .coordinator import IWFCamConfigEntry, IWFCamCoordinator, IWFCamStatusCoordinator
-from .entity import IWFCamEntity, IWFCamFirmwareEntity, IWFCamStatusEntity
+from .entity import IWFCamEntity, IWFCamFirmwareEntity, IWFCamRecordingsEntity, IWFCamStatusEntity
 from .firmware import FirmwareInfo, IWFCamFirmwareCoordinator
-from .protocol import CameraStatus, IWFCamClient
+from .protocol import CameraStatus, IrSchedule, IWFCamClient
 from .protocol.firmware import STOCK_MIDDLE_TOKEN, model_token
+from .recordings import IWFCamRecordingsCoordinator
 
 # Shown by the firmware variant sensor for the stock middle token.
 VARIANT_STOCK = "stock"
@@ -83,7 +85,31 @@ SENSORS: tuple[IWFCamSensorDescription, ...] = (
 class IWFCamStatusSensorDescription(SensorEntityDescription):
     """Sensor description with a value function on the merged camera status."""
 
-    value_fn: Callable[[CameraStatus], int | None]
+    value_fn: Callable[[CameraStatus], int | float | str | None]
+
+
+def _sd_total(status: CameraStatus) -> int | None:
+    """Capacity in MiB; unknown (not 0) without a card, so the sensor is unavailable then."""
+    return status.sd_total_mib or None
+
+
+def _sd_free(status: CameraStatus) -> int | None:
+    """Free space in MiB; unavailable without a card."""
+    return status.sd_free_mib if status.sd_total_mib else None
+
+
+def _sd_used_percent(status: CameraStatus) -> float | None:
+    """Used share of the card in percent, derived from capacity and free space."""
+    if not status.sd_total_mib or status.sd_free_mib is None:
+        return None
+    return round(100 * (status.sd_total_mib - status.sd_free_mib) / status.sd_total_mib, 1)
+
+
+def _resolution(status: CameraStatus) -> str | None:
+    """Recording resolution as ``640x480`` (read-only: the camera ignores resolution requests)."""
+    if not status.rec_width or not status.rec_height:
+        return None
+    return f"{status.rec_width}x{status.rec_height}"
 
 
 STATUS_SENSORS: tuple[IWFCamStatusSensorDescription, ...] = (
@@ -113,6 +139,38 @@ STATUS_SENSORS: tuple[IWFCamStatusSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda status: status.wifi_signal,
+    ),
+    IWFCamStatusSensorDescription(
+        # The camera's "MB" is binary (a 32 GB card reports 30434), so the unit is MiB.
+        key="sd_total",
+        translation_key="sd_total",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.MEBIBYTES,
+        suggested_display_precision=0,
+        value_fn=_sd_total,
+    ),
+    IWFCamStatusSensorDescription(
+        key="sd_free",
+        translation_key="sd_free",
+        device_class=SensorDeviceClass.DATA_SIZE,
+        native_unit_of_measurement=UnitOfInformation.MEBIBYTES,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
+        value_fn=_sd_free,
+    ),
+    IWFCamStatusSensorDescription(
+        key="sd_used_percent",
+        translation_key="sd_used_percent",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        value_fn=_sd_used_percent,
+    ),
+    IWFCamStatusSensorDescription(
+        key="sd_resolution",
+        translation_key="sd_resolution",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=_resolution,
     ),
 )
 
@@ -172,6 +230,8 @@ async def async_setup_entry(
     async_add_entities(IWFCamSensor(coordinator, desc) for desc in SENSORS)
     status_coordinator = entry.runtime_data.status_coordinator
     async_add_entities(IWFCamStatusSensor(status_coordinator, desc) for desc in STATUS_SENSORS)
+    async_add_entities([IWFCamIrScheduleSensor(status_coordinator)])
+    async_add_entities([IWFCamRecordingsSensor(entry.runtime_data.recordings)])
     firmware = entry.runtime_data.firmware
     async_add_entities(IWFCamFirmwareSensor(firmware, desc) for desc in FIRMWARE_SENSORS)
     async_add_entities([IWFCamStockImageSensor(firmware)])
@@ -207,8 +267,102 @@ class IWFCamStatusSensor(IWFCamStatusEntity, SensorEntity):
         return None if status is None else self.entity_description.value_fn(status)
 
     @property
-    def native_value(self) -> int | None:
+    def native_value(self) -> int | float | str | None:
         return self._status_value()
+
+
+class IWFCamIrScheduleSensor(IWFCamStatusSensor):
+    """The night-vision schedule as text (``19:15-05:15`` or ``off``) with the details as attributes."""
+
+    def __init__(self, coordinator: IWFCamStatusCoordinator) -> None:
+        super().__init__(
+            coordinator,
+            IWFCamStatusSensorDescription(
+                key="ir_schedule", translation_key="ir_schedule", value_fn=lambda status: None
+            ),
+        )
+
+    def _schedule(self) -> IrSchedule | None:
+        """The schedule of the merged status; None while the record has not been read."""
+        status = self.coordinator.data
+        if status is None or status.ir_mode is None or status.ir_words is None:
+            return None
+        return IrSchedule(status.ir_mode, status.ir_words)
+
+    def _status_value(self) -> str | None:
+        schedule = self._schedule()
+        return None if schedule is None else schedule.text
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object] | None:
+        """Mode, windows (clock times) and the three raw mask words."""
+        schedule = self._schedule()
+        if schedule is None:
+            return None
+        windows = schedule.windows
+        single = schedule.enabled and len(windows) == 1
+        return {
+            "enabled": schedule.enabled and bool(windows),
+            "on_time": _clock(windows[0].on_min) if single else None,
+            "off_time": _clock(windows[0].off_min) if single else None,
+            "mode": schedule.mode,
+            "windows": [{"on": _clock(w.on_min), "off": _clock(w.off_min)} for w in windows],
+            "slot_words": [f"0x{w:08x}" for w in schedule.words],
+        }
+
+
+def _clock(minutes: int) -> str:
+    """Minutes of the day as ``HH:MM``."""
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+class IWFCamRecordingsSensor(IWFCamRecordingsEntity, SensorEntity):
+    """Number of recordings on the card; the newest 20 are attributes (use the service for all).
+
+    Times are the camera's local wall clock as naive ISO strings (no time zone, never converted).
+    Unavailable until the list was read successfully.
+    """
+
+    _attr_translation_key = "recordings"
+    _attr_icon = "mdi:filmstrip-box-multiple"
+
+    def __init__(self, coordinator: IWFCamRecordingsCoordinator) -> None:
+        super().__init__(coordinator, "recordings")
+
+    @property
+    def available(self) -> bool:
+        """Available once a list was read."""
+        return super().available and self.coordinator.data is not None
+
+    @property
+    def native_value(self) -> int | None:
+        """Number of recordings."""
+        data = self.coordinator.data
+        return None if data is None else len(data.files)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object] | None:
+        """The newest recordings plus totals; ``truncated`` tells whether older ones are not listed."""
+        data = self.coordinator.data
+        if data is None:
+            return None
+        shown = data.files[:RECORDINGS_ATTRIBUTE_LIMIT]
+        return {
+            "recordings": [
+                {
+                    "name": f.name,
+                    "start": f.start_local,
+                    "end": f.end_local,
+                    "duration_s": f.duration_s,
+                    "size_bytes": f.size,
+                }
+                for f in shown
+            ],
+            "total_size_bytes": data.total_size,
+            "newest_start": data.files[0].start_local if data.files else None,
+            "oldest_start": data.files[-1].start_local if data.files else None,
+            "truncated": len(data.files) > len(shown),
+        }
 
 
 class IWFCamFirmwareSensor(IWFCamFirmwareEntity, SensorEntity):

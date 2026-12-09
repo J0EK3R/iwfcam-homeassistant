@@ -1,4 +1,4 @@
-"""Binary sensors: connectivity, charging and sleep mode (with repair issue)."""
+"""Binary sensors: connectivity, charging, sleep mode (with repair issue), SD card present and recording."""
 
 from __future__ import annotations
 
@@ -36,6 +36,19 @@ STATUS_BINARY_SENSORS: tuple[IWFCamStatusBinaryDescription, ...] = (
         translation_key="charging",
         device_class=BinarySensorDeviceClass.BATTERY_CHARGING,
         value_fn=lambda status: status.charging,
+    ),
+    IWFCamStatusBinaryDescription(
+        # Present when the camera reports a capacity; a camera without a card reports 0 / 0.
+        key="sd_card_present",
+        translation_key="sd_card_present",
+        icon="mdi:sd",
+        value_fn=lambda status: None if status.sd_total_mib is None else status.sd_total_mib > 0,
+    ),
+    IWFCamStatusBinaryDescription(
+        key="recording",
+        translation_key="recording",
+        device_class=BinarySensorDeviceClass.RUNNING,
+        value_fn=lambda status: status.sd_recording,
     ),
     IWFCamStatusBinaryDescription(
         key="sleep_mode",

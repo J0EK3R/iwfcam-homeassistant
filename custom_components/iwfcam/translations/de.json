@@ -157,6 +157,12 @@
       },
       "download_firmware": {
         "name": "Firmware herunterladen"
+      },
+      "format_sd_card": {
+        "name": "SD-Karte formatieren"
+      },
+      "refresh_recordings": {
+        "name": "Aufnahmen aktualisieren"
       }
     },
     "sensor": {
@@ -197,6 +203,24 @@
       },
       "firmware_saved": {
         "name": "Gespeichertes Firmware-Abbild"
+      },
+      "sd_total": {
+        "name": "SD-Karte Kapazität"
+      },
+      "sd_free": {
+        "name": "SD-Karte freier Speicher"
+      },
+      "sd_used_percent": {
+        "name": "SD-Karte belegt"
+      },
+      "sd_resolution": {
+        "name": "Aufnahmeauflösung"
+      },
+      "recordings": {
+        "name": "Aufnahmen"
+      },
+      "ir_schedule": {
+        "name": "Nachtsicht-Zeitplan"
       }
     },
     "binary_sensor": {
@@ -208,6 +232,12 @@
       },
       "custom_firmware": {
         "name": "Eigene Firmware"
+      },
+      "sd_card_present": {
+        "name": "SD-Karte"
+      },
+      "recording": {
+        "name": "Aufnahme"
       }
     },
     "switch": {
@@ -219,6 +249,31 @@
       },
       "firmware_flash_armed": {
         "name": "Firmware flashen erlauben"
+      },
+      "record_audio": {
+        "name": "Ton aufnehmen",
+        "state_attributes": {
+          "verification": {
+            "name": "Verifizierung",
+            "state": {
+              "unverified": "Aus statischer Analyse abgeleitet, nicht auf Hardware verifiziert."
+            }
+          }
+        }
+      },
+      "record_loop": {
+        "name": "Älteste Aufnahmen überschreiben",
+        "state_attributes": {
+          "verification": {
+            "name": "Verifizierung",
+            "state": {
+              "unverified": "Aus statischer Analyse abgeleitet, nicht auf Hardware verifiziert."
+            }
+          }
+        }
+      },
+      "sd_format_armed": {
+        "name": "SD-Karte formatieren erlauben"
       }
     },
     "number": {
@@ -227,6 +282,17 @@
       },
       "contrast": {
         "name": "Kontrast"
+      },
+      "record_clip_minutes": {
+        "name": "Länge der Aufnahmeclips",
+        "state_attributes": {
+          "verification": {
+            "name": "Verifizierung",
+            "state": {
+              "unverified": "Aus statischer Analyse abgeleitet, nicht auf Hardware verifiziert."
+            }
+          }
+        }
       }
     },
     "select": {
@@ -236,6 +302,22 @@
           "official": "Neueste offizielle Firmware",
           "restore": "Gesichertes Original-Image (Wiederherstellung)",
           "file": "Lokale Image-Datei"
+        }
+      },
+      "record_mode": {
+        "name": "Aufnahmemodus",
+        "state": {
+          "off": "Aus",
+          "event": "Bei Ereignis",
+          "schedule": "Nach Zeitplan"
+        },
+        "state_attributes": {
+          "verification": {
+            "name": "Verifizierung",
+            "state": {
+              "unverified": "Aus statischer Analyse abgeleitet, nicht auf Hardware verifiziert."
+            }
+          }
         }
       }
     },
@@ -293,6 +375,30 @@
     },
     "flash_command": {
       "message": "Der Firmware-Flash-Befehl kann hier nicht gesendet werden. Nutzen Sie die Firmware-Entitäten der Kamera."
+    },
+    "sd_format_not_armed": {
+      "message": "Formatieren ist nicht erlaubt. Schalte zuerst \"SD-Karte formatieren erlauben\" ein; der Schalter schaltet sich nach 60 Sekunden und nach jedem Formatierversuch selbst wieder aus. Formatieren LÖSCHT alle Aufnahmen."
+    },
+    "sd_format_busy": {
+      "message": "Es läuft bereits eine Formatierung."
+    },
+    "sd_no_card": {
+      "message": "In der Kamera steckt keine SD-Karte (oder sie meldet keine nutzbare Kapazität)."
+    },
+    "sd_format_not_verified": {
+      "message": "Der Formatierbefehl wurde gesendet, aber die Karte hat nicht rechtzeitig den gesamten Speicher als frei gemeldet. Prüfe den Zustand der Karte."
+    },
+    "sd_list_failed": {
+      "message": "Die Kamera hat die Liste der Aufnahmen nicht geliefert."
+    },
+    "guarded_command": {
+      "message": "Dieser Befehl ändert die SD-Karte oder den Nachtsicht-Zeitplan. Verwende stattdessen die dafür vorgesehenen Entitäten und Dienste."
+    },
+    "ir_times_missing": {
+      "message": "Gib sowohl die Ein- als auch die Ausschaltzeit an, oder setze enabled auf false."
+    },
+    "ir_times_equal": {
+      "message": "Ein- und Ausschaltzeit sind nach dem Runden auf 15 Minuten gleich."
     }
   },
   "issues": {
@@ -329,6 +435,38 @@
         "wait": {
           "name": "Wartezeit",
           "description": "Wie lange Antworten der Kamera gesammelt werden."
+        }
+      }
+    },
+    "list_recordings": {
+      "name": "Aufnahmen auflisten",
+      "description": "Liest die Liste der Aufnahmen auf der SD-Karte und gibt alle zurück (der Sensor \"Aufnahmen\" zeigt nur die neuesten 20). Die Zeiten sind die Ortszeit der Kamera ohne Zeitzone.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Kamera",
+          "description": "Die Kamera, deren Aufnahmen gelesen werden."
+        }
+      }
+    },
+    "set_ir_schedule": {
+      "name": "Nachtsicht-Zeitplan setzen",
+      "description": "Setzt das tägliche Zeitfenster, in dem die IR-LEDs leuchten (oder löscht es). Aus statischer Analyse abgeleitet, nicht auf Hardware verifiziert. Der aktuelle Datensatz wird gelesen, nur der Zeitplan ersetzt und das Ergebnis zurückgelesen. Die Zeiten werden auf 15 Minuten gerundet; eine Einschaltzeit nach der Ausschaltzeit bedeutet, dass das Fenster am nächsten Morgen endet.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Kamera",
+          "description": "Die Kamera, auf der der Zeitplan gesetzt wird."
+        },
+        "enabled": {
+          "name": "Aktiv",
+          "description": "Zeitplan einschalten (braucht beide Zeiten) oder löschen."
+        },
+        "on_time": {
+          "name": "Einschaltzeit",
+          "description": "Wann die IR-LEDs eingeschaltet werden."
+        },
+        "off_time": {
+          "name": "Ausschaltzeit",
+          "description": "Wann die IR-LEDs ausgeschaltet werden."
         }
       }
     }

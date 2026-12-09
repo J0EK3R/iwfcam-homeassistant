@@ -46,7 +46,8 @@ import logging
 import socket
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
 from .control import (
@@ -93,6 +94,32 @@ from .password import (
     PasswordTooLongError,
     password_field,
     validate_new_password,
+)
+from .sdcard import (
+    CLASS_IR,
+    CLASS_SD,
+    SUB_IR_SET,
+    SUB_SD_FORMAT,
+    SUB_SD_LIST,
+    SUB_SD_READ,
+    SUB_SD_WRITE,
+    IrChange,
+    IrSchedule,
+    ReliableControlReassembler,
+    SdConfig,
+    SdFile,
+    SdMutation,
+    SdNoCardError,
+    build_guarded,
+    ir_with_schedule,
+    is_guarded_command,
+    is_reliable_control,
+    parse_control_datagram,
+    parse_ir_schedule,
+    parse_sd_config,
+    parse_sd_files,
+    reliable_ack_id,
+    with_changes,
 )
 from .search import CameraInfo, CameraNotFoundError, async_search, resolve_host
 from .settings import (
@@ -141,6 +168,9 @@ FRESH_FRAME_AGE = 1.0
 # every ~2 s, so this is enough; partial results are accepted.
 STATUS_WAIT = 4.0
 
+# Records whose payload is not kept in logs: only their length is (Wi-Fi scan list, recordings list).
+_PRIVATE_RECORDS = frozenset({(CLASS_WIFI, SUB_WIFI), (CLASS_SD, SUB_SD_LIST)})
+
 # Answers a status poll waits for (besides one battery push on the session).
 _STATUS_AWAITED = ((CLASS_POWER, SUB_POWER_READ), (CLASS_WIFI, SUB_WIFI), (CLASS_SETTINGS, SUB_SETTINGS_READ))
 
@@ -155,9 +185,27 @@ CONFIRM_READ_WAIT = 1.0  # how long to wait for the fallback read of the setting
 _POLL_STEP = 0.02  # resolution of the wait loops
 PASSWORD_RESEND_GAP = 0.1  # the password change record is sent twice, this far apart
 
+# Timing of the SD card operations (seconds).
+LIST_WAIT = 8.0  # how long the recordings list is awaited
+LIST_RESEND = 0.5  # the list request is repeated this often until the reply is complete
+SD_READ_WAIT = 3.0  # how long an explicit read of the SD record is awaited
+SD_VERIFY_WAIT = 1.5  # how long the camera's re-sent record is awaited after a write
+SD_SETTLE = 0.3  # pause before the second read-back
+FORMAT_GAP = 0.1  # the format record is sent twice, this far apart
+FORMAT_POLL_TIMEOUT = 15.0  # how long the card is polled for "all space free" after a format
+FORMAT_POLL_INTERVAL = 0.5
+
 
 class SettingNotAcknowledged(ConnectionError):
     """The camera did not acknowledge a settings command; its state is unknown."""
+
+
+class SdListError(ConnectionError):
+    """The camera did not deliver the recordings list in time."""
+
+
+class SdFormatNotVerified(ConnectionError):
+    """After a format the card did not report all space free within the polling time."""
 
 
 @dataclass(slots=True)
@@ -217,6 +265,7 @@ class _Session:
     reasm: Reassembler = field(default_factory=Reassembler)
     login_waiter: asyncio.Future | None = None
     collectors: list[list[ControlRecord]] = field(default_factory=list)
+    reliable: ReliableControlReassembler = field(default_factory=ReliableControlReassembler)
     opus_warned: bool = False
     battery_seen: bool = False  # a battery push arrived on this session
     runner: asyncio.Task | None = None
@@ -253,7 +302,14 @@ class _Session:
         self.last_recv = time.monotonic()
         done: list[int] = []  # frame ids to acknowledge
         for rec in records:
-            if rec.type == RECORD_MEDIA:
+            if rec.type == RECORD_MEDIA and is_reliable_control(rec.raw):
+                # A control reply in reliable frames (the recordings list): acknowledge every
+                # frame, also duplicates, so the camera stops re-sending it.
+                done.append(reliable_ack_id(rec.raw))
+                datagram = self.reliable.add(rec.raw, time.monotonic())
+                if datagram is not None:
+                    self._on_reliable_datagram(datagram)
+            elif rec.type == RECORD_MEDIA:
                 ack = self._on_media(rec.raw)
                 if ack is not None:
                     done.append(ack)
@@ -297,6 +353,15 @@ class _Session:
         self.client._on_frame(jpeg, frame.header.width, frame.header.height, frame.header.timestamp_ms)
         return frame.id
 
+    def _on_reliable_datagram(self, datagram: bytes) -> None:
+        """Handle a control datagram that arrived in reliable frames like a plain control record."""
+        try:
+            rec = parse_control_datagram(datagram)
+        except ShortPacketError:
+            self.client.stats.bad_records += 1
+            return
+        self._dispatch_control(rec)
+
     def _on_control(self, rec_type: int, raw: bytes) -> None:
         """Log a control record and hand it to waiting raw command calls."""
         try:
@@ -304,6 +369,10 @@ class _Session:
         except ShortPacketError:
             self.client.stats.bad_records += 1
             return
+        self._dispatch_control(rec)
+
+    def _dispatch_control(self, rec: ControlRecord) -> None:
+        """Merge, log and distribute a decoded control record (from a record or a reliable datagram)."""
         self.client.stats.control_records += 1
         self.client._on_status_record(rec)  # merges status records (no-op for others)
         if rec.cls == CLASS_HEARTBEAT:
@@ -319,8 +388,8 @@ class _Session:
             return
         if is_stream_params(rec.cls, rec.sub):
             self.client.stream_params = rec.payload
-        # The Wi-Fi record lists neighbouring WLAN names: log its size only.
-        private = (rec.cls, rec.sub) == (CLASS_WIFI, SUB_WIFI) and not self.client.log_private
+        # The Wi-Fi record lists neighbouring WLAN names: log its size only (as the recordings list).
+        private = (rec.cls, rec.sub) in _PRIVATE_RECORDS and not self.client.log_private
         _LOGGER.debug(
             "control record rx type=%d class=0x%x sub=0x%x len=%d payload=%s",
             rec.type, rec.cls, rec.sub, len(rec.payload), "<not logged>" if private else rec.payload.hex(),
@@ -441,6 +510,7 @@ class IWFCamClient:
         self._listeners: list[Callable[[], None]] = []
         self._status_listeners: list[Callable[[], None]] = []
         self.status = CameraStatus()  # merged status values, filled by status records
+        self.sd_config: SdConfig | None = None  # last SD card record the camera sent (with its raw bytes)
         self.address: str | None = None  # IPv4 address of ``host`` from the last search
 
     # ------------------------------------------------------------ properties
@@ -481,6 +551,9 @@ class IWFCamClient:
         Called for every control record; records without status are ignored.
         Listeners are only called when a value actually changed.
         """
+        if (rec.cls, rec.sub) == (CLASS_SD, SUB_SD_READ) and len(rec.payload) >= 120:
+            # Keep the whole record (not only the decoded fields): a settings write echoes it.
+            self.sd_config = parse_sd_config(rec.payload)
         try:
             update = decode_status_record(rec.cls, rec.sub, rec.payload)
         except ShortPacketError as err:
@@ -799,8 +872,15 @@ class IWFCamClient:
             await self.async_close()  # nobody else needs it: free the slot
 
     def _status_requests(self) -> list[tuple[int, int]]:
-        """Reads of one poll: power, Wi-Fi and settings always, device info until known."""
-        requests = [(CLASS_POWER, SUB_POWER_READ), (CLASS_WIFI, SUB_WIFI), (CLASS_SETTINGS, SUB_SETTINGS_READ)]
+        """Reads of one poll: SD card, power, Wi-Fi and settings always, device info until known."""
+        # The SD card record goes first: it is not awaited (a camera without SD support must not
+        # delay the poll), but being first its answer normally arrives before the awaited ones.
+        requests = [
+            (CLASS_SD, SUB_SD_READ),
+            (CLASS_POWER, SUB_POWER_READ),
+            (CLASS_WIFI, SUB_WIFI),
+            (CLASS_SETTINGS, SUB_SETTINGS_READ),
+        ]
         if self.status.hardware is None or self.status.firmware is None:
             requests.append((CLASS_DEVICE_INFO, SUB_DEVICE_INFO))
         return requests
@@ -830,7 +910,9 @@ class IWFCamClient:
         """Send an arbitrary control command and collect what comes back.
 
         Class 0x22 / sub 5 (request sleep) is refused with ``ValueError``: the
-        camera would stop answering on the LAN and cannot be woken from here.
+        camera would stop answering on the LAN and cannot be woken from here. So are the
+        commands that change the SD card or the night-vision schedule (class 0x0f subs 1 / 3 /
+        4 / 6 / 8 and 0x13 / 2): they are only sent by the dedicated guarded methods below.
 
         Returns every control record (type 1 and 2) the camera sent within
         ``wait`` seconds, heartbeat answers excluded unless ``cls`` is the
@@ -842,6 +924,8 @@ class IWFCamClient:
             raise ValueError("credential commands cannot be sent as raw commands")
         if (cls, sub) == (CLASS_DEVICE, SUB_OTA_TRIGGER):
             raise ValueError("the firmware flash command cannot be sent as a raw command")
+        if is_guarded_command(cls, sub):
+            raise ValueError("SD card and IR schedule writes have their own guarded entities, not the raw command")
         session = await self._async_session()
         collected: list[ControlRecord] = []
         session.collectors.append(collected)
@@ -930,6 +1014,240 @@ class IWFCamClient:
                 if collected in session.collectors:
                     session.collectors.remove(collected)
                 await self._release_if_unused(session, opened_here, demand_mark)
+
+    # -------------------------------------------------------- SD card and schedule
+
+    @asynccontextmanager
+    async def _sd_session(self) -> AsyncIterator[tuple[_Session, list[ControlRecord]]]:
+        """Open (or reuse) a session and collect its control records; release it afterwards.
+
+        A session this call opened is closed again unless somebody else needs it by then.
+        """
+        opened_here = not self.connected
+        session = await self._async_session()  # also refreshes last_demand
+        demand_mark = session.last_demand
+        collected: list[ControlRecord] = []
+        session.collectors.append(collected)
+        try:
+            yield session, collected
+        finally:
+            if collected in session.collectors:
+                session.collectors.remove(collected)
+            await self._release_if_unused(session, opened_here, demand_mark)
+
+    @staticmethod
+    def _payload_record(collected: list[ControlRecord], cls: int, sub: int, start: int = 0) -> ControlRecord | None:
+        """The first record of (cls, sub) WITH a payload at or after ``start``.
+
+        The camera answers an SD read with a type 1 record carrying the data and an empty type 2
+        acknowledgement: only a record with a payload is the answer.
+        """
+        for rec in collected[start:]:
+            if (rec.cls, rec.sub) == (cls, sub) and rec.payload:
+                return rec
+        return None
+
+    async def _read_sd_record(self, session: _Session, collected: list[ControlRecord], wait: float) -> SdConfig:
+        """Request 0x0f/0 and return the decoded record; the read is resent once.
+
+        Raises :class:`SettingNotAcknowledged` when the camera does not answer.
+        """
+        start = len(collected)
+        request = build_guarded(session.id, CLASS_SD, SUB_SD_READ)
+        for attempt in range(2):
+            session.send(request)
+            slice_ = min(RESEND_AFTER, wait) if attempt == 0 else wait
+            found: list[ControlRecord] = []
+
+            def got(found=found, start=start) -> bool:
+                rec = self._payload_record(collected, CLASS_SD, SUB_SD_READ, start)
+                if rec is not None:
+                    found.append(rec)
+                return rec is not None
+
+            if await self._wait_until(got, slice_):
+                return parse_sd_config(found[0].payload)
+        raise SettingNotAcknowledged("camera did not answer the SD card read")
+
+    async def async_list_sd_files(self, wait: float = LIST_WAIT) -> list[SdFile]:
+        """Read the recordings list (class 0x0f / sub 2).
+
+        The request is repeated every 0.5 s until a complete reply arrived; the camera delivers it
+        in reliable frames that the session acknowledges and reassembles. A camera that only
+        answers with the empty acknowledgement has no recordings: an empty list. Raises
+        :class:`SdListError` when nothing usable arrived within ``wait`` seconds.
+        """
+        async with self._sd_session() as (session, collected):
+            request = build_guarded(session.id, CLASS_SD, SUB_SD_LIST)
+            deadline = time.monotonic() + wait
+            while True:
+                session.send(request)
+                step = min(LIST_RESEND, max(deadline - time.monotonic(), 0.0))
+                reply = None
+
+                def got() -> bool:
+                    nonlocal reply
+                    reply = self._payload_record(collected, CLASS_SD, SUB_SD_LIST)
+                    return reply is not None
+
+                if await self._wait_until(got, step):
+                    files, _declared = parse_sd_files(reply.payload)
+                    return files
+                if time.monotonic() >= deadline:
+                    break
+            if any((r.cls, r.sub) == (CLASS_SD, SUB_SD_LIST) for r in collected):
+                return []  # only the empty acknowledgement: no closed recording on the card
+            raise SdListError("camera did not deliver the recordings list")
+
+    async def async_set_sd_config(self, change: SdMutation) -> SdConfig:
+        """Change record settings by read-modify-write and return the config read back.
+
+        The current record is read, only the settings named by ``change`` are replaced (everything
+        else is echoed), the full 120 bytes are sent once (and once more when nothing answered, the
+        write is idempotent) and the camera's re-sent record decides. The caller compares the result
+        with :meth:`SdMutation.matches` (a mismatch is not an error here). Derived from static
+        analysis, not verified on real hardware. Raises :class:`SdValueError` / :class:`SdNoCardError`
+        before anything is sent, :class:`SettingNotAcknowledged` when the camera stays silent.
+        """
+        change.validate()
+        async with self._write_lock, self._sd_session() as (session, collected):
+            current = await self._read_sd_record(session, collected, SD_READ_WAIT)
+            payload = with_changes(current, change)
+            request = build_guarded(session.id, CLASS_SD, SUB_SD_WRITE, payload)
+            self._log_control("tx", parse_control(RECORD_CONTROL, request))
+            start = len(collected)
+            observed: SdConfig | None = None
+            for attempt in range(2):
+                session.send(request)
+                step = RESEND_AFTER if attempt == 0 else SD_VERIFY_WAIT
+                seen: list[ControlRecord] = []
+
+                def pushed(seen=seen, start=start) -> bool:
+                    rec = self._payload_record(collected, CLASS_SD, SUB_SD_READ, start)
+                    if rec is not None:
+                        seen.append(rec)
+                    return rec is not None
+
+                if await self._wait_until(pushed, step):
+                    observed = parse_sd_config(seen[0].payload)
+                    break
+            if observed is None:  # no re-sent record: ask once before giving up
+                observed = await self._read_sd_record(session, collected, SD_READ_WAIT)
+            if not change.matches(observed):
+                await asyncio.sleep(SD_SETTLE)  # the camera may need a moment to apply the values
+                observed = await self._read_sd_record(session, collected, SD_READ_WAIT)
+            return observed
+
+    async def async_format_sd(
+        self,
+        *,
+        confirm_erase: bool = False,
+        poll_timeout: float = FORMAT_POLL_TIMEOUT,
+        poll_interval: float = FORMAT_POLL_INTERVAL,
+    ) -> tuple[SdConfig, SdConfig]:
+        """ERASE the SD card (class 0x0f / sub 4) and return the records before and after.
+
+        Without ``confirm_erase`` this raises before a session is opened or any record is built.
+        Refuses with :class:`SdNoCardError` when no card is present. The empty format record is sent
+        exactly twice 100 ms apart, then the card is polled until the free space equals the
+        capacity; :class:`SdFormatNotVerified` when it never does within ``poll_timeout``.
+        The caller (the guarded button) is responsible for the user's arming.
+        """
+        build_guarded(0, CLASS_SD, SUB_SD_FORMAT, confirm_erase=confirm_erase)  # refuses without confirmation
+        async with self._write_lock, self._sd_session() as (session, collected):
+            before = await self._read_sd_record(session, collected, SD_READ_WAIT)
+            if not before.card_present:
+                raise SdNoCardError("no SD card present")
+            request = build_guarded(session.id, CLASS_SD, SUB_SD_FORMAT, confirm_erase=confirm_erase)
+            self._log_control("tx", parse_control(RECORD_CONTROL, request))
+            session.send(request)  # the one place that sends the format record: twice, as documented
+            await asyncio.sleep(FORMAT_GAP)
+            session.send(request)
+            deadline = time.monotonic() + poll_timeout
+            after = before
+            while time.monotonic() < deadline:
+                await asyncio.sleep(poll_interval)
+                try:
+                    after = await self._read_sd_record(session, collected, SD_READ_WAIT)
+                except SettingNotAcknowledged:
+                    continue  # busy camera: keep polling until the deadline
+                if after.card_present and after.free_raw == after.size_raw:
+                    return before, after
+            raise SdFormatNotVerified("the card did not report all space free after the format")
+
+    async def _read_ir_record(self, session: _Session, collected: list[ControlRecord], wait: float) -> IrSchedule:
+        """Request the settings record (0x13 / 1) and decode its schedule.
+
+        Raises :class:`SettingNotAcknowledged` when the camera does not answer.
+        """
+        start = len(collected)
+        session.send(build_status_request(session.id, CLASS_SETTINGS, SUB_SETTINGS_READ))
+        found: list[ControlRecord] = []
+
+        def got() -> bool:
+            rec = self._latest_payload_record(collected, CLASS_SETTINGS, SUB_SETTINGS_READ, start)
+            if rec is not None:
+                found.append(rec)
+            return rec is not None
+
+        if not await self._wait_until(got, wait):
+            raise SettingNotAcknowledged("camera did not answer the settings read")
+        return parse_ir_schedule(found[0].payload)
+
+    async def async_read_ir_schedule(self) -> IrSchedule:
+        """Read the night-vision schedule (the settings record 0x13 / 1)."""
+        async with self._sd_session() as (session, collected):
+            return await self._read_ir_record(session, collected, SD_READ_WAIT)
+
+    async def async_set_ir_schedule(self, change: IrChange) -> IrSchedule:
+        """Set the night-vision schedule by read-modify-write and return the schedule read back.
+
+        The settings record the camera reported is sent back as 0x13 / 2 with only the mode and the
+        three mask words replaced; the write is acknowledged by the camera and verified through its
+        pushed record or an explicit read. Idempotent: resent once when not acknowledged. The caller
+        compares the result with :meth:`IrChange.matches`. Derived from static analysis, not
+        verified on real hardware.
+        """
+        mode, words = change.target()  # validates the window before anything is sent
+        async with self._write_lock, self._sd_session() as (session, collected):
+            current = await self._read_ir_record(session, collected, SD_READ_WAIT)
+            request = build_guarded(session.id, CLASS_IR, SUB_IR_SET, ir_with_schedule(current, mode, words))
+            self._log_control("tx", parse_control(RECORD_CONTROL, request))
+            mark = len(collected)
+
+            def acked() -> bool:
+                return any(r.type == RECORD_CONTROL_RESPONSE and r.cls == CLASS_SETTINGS for r in collected[mark:])
+
+            session.send(request)
+            if not await self._wait_until(acked, RESEND_AFTER):
+                session.send(request)  # idempotent: a lost datagram is retried once
+                if not await self._wait_until(acked, ACK_WAIT - RESEND_AFTER):
+                    raise SettingNotAcknowledged("camera did not acknowledge the schedule write")
+            # The camera pushes the settings record after a write: give it a moment, else read once.
+            await self._wait_until(
+                lambda: self._latest_payload_record(collected, CLASS_SETTINGS, SUB_SETTINGS_READ, mark) is not None,
+                SD_VERIFY_WAIT,
+            )
+            pushed = self._latest_payload_record(collected, CLASS_SETTINGS, SUB_SETTINGS_READ, mark)
+            observed = (
+                parse_ir_schedule(pushed.payload)
+                if pushed is not None
+                else await self._read_ir_record(session, collected, SD_READ_WAIT)
+            )
+            if not change.matches(observed):
+                await asyncio.sleep(SD_SETTLE)  # the camera may need a moment to apply the schedule
+                observed = await self._read_ir_record(session, collected, SD_READ_WAIT)
+            return observed
+
+    @staticmethod
+    def _latest_payload_record(
+        collected: list[ControlRecord], cls: int, sub: int, start: int
+    ) -> ControlRecord | None:
+        """The last record of (cls, sub) with a payload at or after ``start``."""
+        for rec in reversed(collected[start:]):
+            if (rec.cls, rec.sub) == (cls, sub) and rec.payload:
+                return rec
+        return None
 
     def set_password(self, password: str | None) -> None:
         """Use ``password`` for every later login (in place, the session is kept).
@@ -1032,7 +1350,7 @@ class IWFCamClient:
         if direction == "tx" and is_credential_command(record.cls, record.sub):
             # Passwords: keep class, sub and length, never the payload (or the raw record).
             record = ControlRecord(record.type, record.session, record.cls, record.sub, b"", b"")
-        if direction == "rx" and not self.log_private and (record.cls, record.sub) == (CLASS_WIFI, SUB_WIFI):
+        if direction == "rx" and not self.log_private and (record.cls, record.sub) in _PRIVATE_RECORDS:
             record = ControlRecord(record.type, record.session, record.cls, record.sub, b"", b"")
         self.control_log.append(LoggedControl(time.time(), direction, record, length))
 

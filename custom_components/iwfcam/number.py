@@ -1,4 +1,4 @@
-"""Numbers: image brightness and contrast (0..100).
+"""Numbers: image brightness and contrast (0..100) and the recording clip length (1..30 minutes).
 
 The camera only acknowledges these commands; the value itself is reported in
 the stream parameters, which come with a live request. So the slider is
@@ -16,13 +16,14 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from homeassistant.components.number import NumberEntity, NumberMode
-from homeassistant.const import PERCENTAGE, EntityCategory
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import IWFCamConfigEntry, IWFCamStatusCoordinator
-from .entity import IWFCamStatusEntity, async_apply_setting
-from .protocol import CameraStatus, SettingCommand
+from .entity import IWFCamStatusEntity, async_apply_sd_change, async_apply_setting
+from .protocol import CameraStatus, SdMutation, SettingCommand
+from .protocol.sdcard import MAX_CLIP_MINUTES, MIN_CLIP_MINUTES
 from .protocol.settings import VALUE_MAX, VALUE_MIN, brightness_command, contrast_command
 
 
@@ -33,7 +34,9 @@ async def async_setup_entry(
 ) -> None:
     """Add brightness and contrast of one camera."""
     coordinator = entry.runtime_data.status_coordinator
-    async_add_entities([IWFCamBrightnessNumber(coordinator), IWFCamContrastNumber(coordinator)])
+    async_add_entities(
+        [IWFCamBrightnessNumber(coordinator), IWFCamContrastNumber(coordinator), IWFCamClipMinutesNumber(coordinator)]
+    )
 
 
 class IWFCamImageNumber(IWFCamStatusEntity, NumberEntity):
@@ -103,3 +106,37 @@ class IWFCamContrastNumber(IWFCamImageNumber):
 
     def __init__(self, coordinator: IWFCamStatusCoordinator) -> None:
         super().__init__(coordinator, "contrast")
+
+
+class IWFCamClipMinutesNumber(IWFCamStatusEntity, NumberEntity):
+    """Length of one recorded clip in minutes (1..30), written with the SD card settings.
+
+    Read-modify-write with read-back; derived from static analysis and not verified on real
+    hardware (docs/sdcard.md).
+    """
+
+    _attr_translation_key = "record_clip_minutes"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_mode = NumberMode.BOX
+    _attr_native_min_value = MIN_CLIP_MINUTES
+    _attr_native_max_value = MAX_CLIP_MINUTES
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = UnitOfTime.MINUTES
+    _attr_icon = "mdi:timer-outline"
+    # Shown in the attributes (translated): the write is not verified on real hardware yet.
+    _attr_extra_state_attributes = {"verification": "unverified"}
+
+    def __init__(self, coordinator: IWFCamStatusCoordinator) -> None:
+        super().__init__(coordinator, "record_clip_minutes")
+
+    def _status_value(self) -> int | None:
+        return getattr(self.coordinator.data, "rec_clip_minutes", None)
+
+    @property
+    def native_value(self) -> int | None:
+        """The clip length the camera reported last."""
+        return self._status_value()
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Write the clip length and require the camera to report it."""
+        await async_apply_sd_change(self.coordinator.client, SdMutation(clip_minutes=int(value)))

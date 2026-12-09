@@ -51,8 +51,9 @@ from .protocol import (
 from .protocol.info import DeviceDetails, async_query_device_info
 from .stream.rtsp import RtspServer
 
-if TYPE_CHECKING:  # only for the annotation: firmware.py imports this module
+if TYPE_CHECKING:  # only for the annotation: firmware.py and recordings.py import this module
     from .firmware import IWFCamFirmwareCoordinator
+    from .recordings import IWFCamRecordingsCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -68,6 +69,7 @@ class IWFCamData:
     coordinator: IWFCamCoordinator
     status_coordinator: IWFCamStatusCoordinator
     firmware: IWFCamFirmwareCoordinator
+    recordings: IWFCamRecordingsCoordinator
     options: dict  # options at setup time; a change of them reloads the entry
     stream_server: RtspServer | None = None  # shared server, set while the built-in source is on
     external_server: RtspServer | None = None  # own listener of the external go2rtc stream, when enabled and bound

@@ -152,7 +152,8 @@ def test_stream_param_subs() -> None:
 
 def test_decode_status_record_new_kinds() -> None:
     update = decode_status_record(0x13, 1, settings_record(ir=True, led_off=True))
-    assert update == CameraStatus(night_vision=True, status_led=False)
+    # The 40 byte record also carries the night-vision schedule (none set here).
+    assert update == CameraStatus(night_vision=True, status_led=False, ir_mode=0, ir_words=(0, 0, 0))
     for sub in (8, 9, 0xA, 0xB):
         update = decode_status_record(0, sub, stream_params(12, 34))
         assert update == CameraStatus(brightness=12, contrast=34)

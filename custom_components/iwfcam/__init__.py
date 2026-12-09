@@ -6,14 +6,17 @@ a port of https://github.com/J0EK3R/iwfcam-bridge.
 
 The integration reads freely and writes only the allow-listed settings commands
 (night vision, status LED, flip, mirror, brightness, contrast). The raw command
-service stays available; the "request sleep" command (class 0x22 / sub 5) and the
-credential command class 0x12 (password change) are refused there. The password is
-changed only through the options flow (a service call would expose it on the event bus).
+service stays available; the "request sleep" command (class 0x22 / sub 5), the credential
+command class 0x12 (password change) and the commands that change the SD card or the
+night-vision schedule (class 0x0f subs 1 / 3 / 4 / 6 / 8, class 0x13 / sub 2) are refused there.
+The password is changed only through the options flow (a service call would expose it on the
+event bus); the SD card and schedule writes have their own guarded entities and services.
 """
 
 from __future__ import annotations
 
 import logging
+from datetime import time as dt_time
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntryState
@@ -27,6 +30,9 @@ from homeassistant.helpers.typing import ConfigType
 from .const import (
     ATTR_CLASS,
     ATTR_CONFIG_ENTRY_ID,
+    ATTR_ENABLED,
+    ATTR_OFF_TIME,
+    ATTR_ON_TIME,
     ATTR_PAYLOAD,
     ATTR_SUB,
     ATTR_WAIT,
@@ -39,7 +45,9 @@ from .const import (
     DEFAULT_BUILTIN_STREAM,
     DEFAULT_IDLE_TIMEOUT,
     DOMAIN,
+    SERVICE_LIST_RECORDINGS,
     SERVICE_SEND_RAW_COMMAND,
+    SERVICE_SET_IR_SCHEDULE,
 )
 from .coordinator import (
     DEVICE_INFO_TIMEOUT,
@@ -51,9 +59,19 @@ from .coordinator import (
     async_register_device,
     sleep_issue_id,
 )
+from .entity import async_apply_ir_change
 from .firmware import IWFCamFirmwareCoordinator, remove_restore_image
-from .protocol import IWFCamClient, LoginError, is_blocked_command, is_credential_command, resolve_host
+from .protocol import (
+    IrChange,
+    IWFCamClient,
+    LoginError,
+    is_blocked_command,
+    is_credential_command,
+    is_guarded_command,
+    resolve_host,
+)
 from .protocol.firmware import CLASS_DEVICE, SUB_OTA_TRIGGER
+from .recordings import IWFCamRecordingsCoordinator
 from .stream.manager import (
     async_acquire_server,
     async_release_server,
@@ -92,16 +110,76 @@ SEND_RAW_SCHEMA = vol.Schema(
 )
 
 
+# Schemas of the SD card and schedule services.
+LIST_RECORDINGS_SCHEMA = vol.Schema({vol.Required(ATTR_CONFIG_ENTRY_ID): cv.string})
+SET_IR_SCHEDULE_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_CONFIG_ENTRY_ID): cv.string,
+        vol.Required(ATTR_ENABLED): cv.boolean,
+        vol.Optional(ATTR_ON_TIME): cv.time,
+        vol.Optional(ATTR_OFF_TIME): cv.time,
+    }
+)
+
+
+def _loaded_entry(hass: HomeAssistant, entry_id: str) -> IWFCamConfigEntry:
+    """The loaded config entry of this integration; ``ServiceValidationError`` otherwise."""
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="entry_not_loaded")
+    return entry
+
+
+def _quarter_hour(value: dt_time) -> int:
+    """Minutes of the day of ``value`` rounded to the nearest 15 minutes (24:00 wraps to 00:00)."""
+    minutes = value.hour * 60 + value.minute + (value.second >= 30)
+    return (round(minutes / 15) * 15) % (24 * 60)
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the services (once, independent of config entries)."""
 
+    async def async_list_recordings(call: ServiceCall) -> ServiceResponse:
+        """Read the recordings list now and return ALL entries (the sensor shows only the newest 20)."""
+        entry = _loaded_entry(hass, call.data[ATTR_CONFIG_ENTRY_ID])
+        recordings = entry.runtime_data.recordings
+        await recordings.async_refresh()
+        if not recordings.last_update_success or recordings.data is None:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_list_failed")
+        data = recordings.data
+        return {
+            "count": len(data.files),
+            "total_size_bytes": data.total_size,
+            # Camera local wall clock, naive ISO strings (no time zone), newest first.
+            "recordings": [
+                {
+                    "name": f.name,
+                    "start": f.start_local,
+                    "end": f.end_local,
+                    "duration_s": f.duration_s,
+                    "size_bytes": f.size,
+                }
+                for f in data.files
+            ],
+        }
+
+    async def async_set_ir_schedule(call: ServiceCall) -> None:
+        """Set (or clear) the night-vision schedule: read-modify-write with read-back."""
+        entry = _loaded_entry(hass, call.data[ATTR_CONFIG_ENTRY_ID])
+        if call.data[ATTR_ENABLED]:
+            if ATTR_ON_TIME not in call.data or ATTR_OFF_TIME not in call.data:
+                raise ServiceValidationError(translation_domain=DOMAIN, translation_key="ir_times_missing")
+            on_min, off_min = _quarter_hour(call.data[ATTR_ON_TIME]), _quarter_hour(call.data[ATTR_OFF_TIME])
+            if on_min == off_min:
+                raise ServiceValidationError(translation_domain=DOMAIN, translation_key="ir_times_equal")
+            change = IrChange(on_min=on_min, off_min=off_min)
+        else:
+            change = IrChange(disable=True)
+        await async_apply_ir_change(entry.runtime_data.client, change)
+
     async def async_send_raw(call: ServiceCall) -> ServiceResponse:
         """Send a control command and return what the camera answered."""
-        entry = hass.config_entries.async_get_entry(call.data[ATTR_CONFIG_ENTRY_ID])
-        if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="entry_not_loaded"
-            )
+        entry = _loaded_entry(hass, call.data[ATTR_CONFIG_ENTRY_ID])
         if is_credential_command(call.data[ATTR_CLASS], call.data[ATTR_SUB]):
             # Checked before the payload is decoded: service data is visible on the event bus.
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="credential_command")
@@ -116,6 +194,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         if (call.data[ATTR_CLASS], call.data[ATTR_SUB]) == (CLASS_DEVICE, SUB_OTA_TRIGGER):
             # The firmware flash goes through the update entities behind their confirmation switch.
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="flash_command")
+        if is_guarded_command(call.data[ATTR_CLASS], call.data[ATTR_SUB]):
+            # SD card writes (format, record settings, delete ...) and the IR schedule write only go
+            # through their dedicated guarded entities and services.
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="guarded_command")
         if is_blocked_command(call.data[ATTR_CLASS], call.data[ATTR_SUB]):
             # Class 0x22 / sub 5 puts the camera to sleep; it then cannot be reached.
             raise ServiceValidationError(translation_domain=DOMAIN, translation_key="blocked_command")
@@ -146,6 +228,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         schema=SEND_RAW_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
     )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_LIST_RECORDINGS,
+        async_list_recordings,
+        schema=LIST_RECORDINGS_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(DOMAIN, SERVICE_SET_IR_SCHEDULE, async_set_ir_schedule, schema=SET_IR_SCHEDULE_SCHEMA)
     return True
 
 
@@ -183,6 +273,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
     # only makes these entities unavailable, it does not fail the setup.
     status_coordinator = IWFCamStatusCoordinator(hass, entry, client)
     await status_coordinator.async_refresh()
+    # Recordings of the SD card: only read when the camera reported a card state (a camera without
+    # SD support is never asked), so the setup is not held up by a list that cannot come.
+    recordings = IWFCamRecordingsCoordinator(hass, entry, client)
+    if status_coordinator.data is not None and status_coordinator.data.sd_total_mib is not None:
+        await recordings.async_refresh()
     # Installed vs latest official firmware; an unreachable update service is no error.
     firmware = IWFCamFirmwareCoordinator(hass, entry, client, coordinator)
     await firmware.async_refresh()
@@ -192,6 +287,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
         coordinator=coordinator,
         status_coordinator=status_coordinator,
         firmware=firmware,
+        recordings=recordings,
         options=dict(entry.options),
         stream_server=await _async_start_stream_source(hass, entry, client),
         external_server=await async_start_external(hass, entry, client),

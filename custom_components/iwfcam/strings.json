@@ -157,6 +157,12 @@
       },
       "download_firmware": {
         "name": "Download firmware"
+      },
+      "format_sd_card": {
+        "name": "Format SD card"
+      },
+      "refresh_recordings": {
+        "name": "Refresh recordings"
       }
     },
     "sensor": {
@@ -197,6 +203,24 @@
       },
       "firmware_saved": {
         "name": "Saved firmware image"
+      },
+      "sd_total": {
+        "name": "SD card capacity"
+      },
+      "sd_free": {
+        "name": "SD card free space"
+      },
+      "sd_used_percent": {
+        "name": "SD card used"
+      },
+      "sd_resolution": {
+        "name": "Recording resolution"
+      },
+      "recordings": {
+        "name": "Recordings"
+      },
+      "ir_schedule": {
+        "name": "Night vision schedule"
       }
     },
     "binary_sensor": {
@@ -208,6 +232,12 @@
       },
       "custom_firmware": {
         "name": "Custom firmware"
+      },
+      "sd_card_present": {
+        "name": "SD card"
+      },
+      "recording": {
+        "name": "Recording"
       }
     },
     "switch": {
@@ -219,6 +249,31 @@
       },
       "firmware_flash_armed": {
         "name": "Allow firmware flashing"
+      },
+      "record_audio": {
+        "name": "Record audio",
+        "state_attributes": {
+          "verification": {
+            "name": "Verification",
+            "state": {
+              "unverified": "Derived from static analysis, not verified on hardware."
+            }
+          }
+        }
+      },
+      "record_loop": {
+        "name": "Overwrite oldest recordings",
+        "state_attributes": {
+          "verification": {
+            "name": "Verification",
+            "state": {
+              "unverified": "Derived from static analysis, not verified on hardware."
+            }
+          }
+        }
+      },
+      "sd_format_armed": {
+        "name": "Allow SD card format"
       }
     },
     "number": {
@@ -227,6 +282,17 @@
       },
       "contrast": {
         "name": "Contrast"
+      },
+      "record_clip_minutes": {
+        "name": "Recording clip length",
+        "state_attributes": {
+          "verification": {
+            "name": "Verification",
+            "state": {
+              "unverified": "Derived from static analysis, not verified on hardware."
+            }
+          }
+        }
       }
     },
     "select": {
@@ -236,6 +302,22 @@
           "official": "Latest official firmware",
           "restore": "Saved stock image (restore)",
           "file": "Local image file"
+        }
+      },
+      "record_mode": {
+        "name": "Recording mode",
+        "state": {
+          "off": "Off",
+          "event": "On event",
+          "schedule": "Scheduled"
+        },
+        "state_attributes": {
+          "verification": {
+            "name": "Verification",
+            "state": {
+              "unverified": "Derived from static analysis, not verified on hardware."
+            }
+          }
         }
       }
     },
@@ -293,6 +375,30 @@
     },
     "flash_command": {
       "message": "The firmware flash command cannot be sent here. Use the firmware entities of the camera."
+    },
+    "sd_format_not_armed": {
+      "message": "Formatting is not allowed. Switch on \"Allow SD card format\" first; it switches itself off after 60 seconds and after every format attempt. Formatting ERASES all recordings."
+    },
+    "sd_format_busy": {
+      "message": "A format is already running."
+    },
+    "sd_no_card": {
+      "message": "There is no SD card in the camera (or it reports no usable capacity)."
+    },
+    "sd_format_not_verified": {
+      "message": "The format command was sent, but the card did not report all space free in time. Check the card state."
+    },
+    "sd_list_failed": {
+      "message": "The camera did not deliver the list of recordings."
+    },
+    "guarded_command": {
+      "message": "This command changes the SD card or the night vision schedule. Use the dedicated entities and services instead."
+    },
+    "ir_times_missing": {
+      "message": "Give both the on and the off time, or set enabled to false."
+    },
+    "ir_times_equal": {
+      "message": "The on and off time are the same after rounding to 15 minutes."
     }
   },
   "issues": {
@@ -329,6 +435,38 @@
         "wait": {
           "name": "Wait",
           "description": "How long to collect the camera's answers."
+        }
+      }
+    },
+    "list_recordings": {
+      "name": "List recordings",
+      "description": "Reads the list of recordings on the SD card and returns all of them (the recordings sensor only shows the newest 20). Times are the camera's local wall clock without a time zone.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Camera",
+          "description": "The camera to read the recordings from."
+        }
+      }
+    },
+    "set_ir_schedule": {
+      "name": "Set night vision schedule",
+      "description": "Sets the daily window in which the IR LEDs are on (or clears it). Derived from static analysis, not verified on hardware. The current record is read, only the schedule is replaced and the result is read back. Times are rounded to 15 minutes; an on time later than the off time means the window ends the next morning.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Camera",
+          "description": "The camera to set the schedule on."
+        },
+        "enabled": {
+          "name": "Enabled",
+          "description": "Switch the schedule on (needs both times) or clear it."
+        },
+        "on_time": {
+          "name": "On time",
+          "description": "When the IR LEDs switch on."
+        },
+        "off_time": {
+          "name": "Off time",
+          "description": "When the IR LEDs switch off."
         }
       }
     }

@@ -101,11 +101,71 @@ def device_info_record(hardware: tuple[int, ...] = (1, 2, 0, 0), firmware: tuple
     return bytes(payload)
 
 
-def settings_record(ir: bool = False, led_off: bool = False) -> bytes:
-    """Payload of the class 0x13 / sub 1 settings record (40 bytes)."""
+def settings_record(
+    ir: bool = False, led_off: bool = False, ir_mode: int = 0, ir_words: tuple[int, int, int] = (0, 0, 0)
+) -> bytes:
+    """Payload of the class 0x13 / sub 1 settings record (40 bytes) with the night-vision schedule."""
     payload = bytearray(40)
     struct.pack_into("<HHI", payload, 0x08, int(ir), int(ir), 0x09 | (0x10 if led_off else 0))
+    struct.pack_into("<IIII", payload, 0x14, ir_mode, *ir_words)
     return bytes(payload)
+
+
+# --- SD card (class 0x0f) -----------------------------------------------------------------
+# The same golden vectors as the Go tests of the bridge (internal/protocol/vectors_test.go).
+SAMPLE_FILES = [
+    # (name, start, end, size): six 180 second clips of the documented sample list
+    ("2026-12-09_08-20-13.avi", 1796804414, 1796804594, 45311),
+    ("2026-12-09_08-23-14.avi", 1796804595, 1796804775, 45636),
+    ("2026-12-09_08-26-15.avi", 1796804776, 1796804956, 44980),
+    ("2026-12-09_08-29-15.avi", 1796804957, 1796805137, 45102),
+    ("2026-12-09_08-32-15.avi", 1796805138, 1796805318, 45377),
+    ("2026-12-09_08-35-15.avi", 1796805319, 1796805499, 45220),
+]
+
+
+def sd_config_record(
+    *,
+    status: int = 0,
+    mode: int = 2,
+    clip: int = 3,
+    voice: bool = True,
+    loop: bool = True,
+    size: int = 30434,
+    free: int = 29315,
+    schedule: tuple[int, ...] | None = None,
+) -> bytes:
+    """Payload of the class 0x0f / sub 0 record (120 bytes); a camera without card has size = free = 0."""
+    payload = bytearray(120)
+    struct.pack_into("<IIIHHI", payload, 0, 1, status, mode, 640, 480, clip)
+    payload[0x14], payload[0x15] = int(voice), int(loop)
+    words = schedule if schedule is not None else (0xFFFFFFFF,) * 21
+    struct.pack_into("<21I", payload, 0x1C, *words)
+    struct.pack_into("<ii", payload, 0x70, size, free)
+    return bytes(payload)
+
+
+def sd_list_payload(files=SAMPLE_FILES) -> bytes:
+    """Payload of the class 0x0f / sub 2 reply: 12 byte header, 108 byte entries, 8 pad bytes."""
+    out = bytearray(struct.pack("<III", len(files), 1, 1))
+    for name, start, end, size in files:
+        entry = bytearray(108)
+        entry[: len(name)] = name.encode()
+        for k in range(0x24, 0x48, 4):  # firmware-internal pointers the client ignores
+            struct.pack_into("<I", entry, k, 0x20123450 + k)
+        entry[0x48 : 0x48 + 13] = b"1:/recdata.db"
+        struct.pack_into("<III", entry, 0x60, start, end, size)
+        out += entry
+    return bytes(out) + bytes(8)
+
+
+def reliable_frame(pktid: int, datagram: bytes, off: int, end: int) -> bytes:
+    """One type 3 control-over-reliable frame carrying ``datagram[off:end]`` (offset 0 has the length prefix)."""
+    last = end >= len(datagram)
+    body = struct.pack("<6I", 2, 0x00030001, pktid, len(datagram), 1 if last else 0, off)
+    if off == 0:
+        body += struct.pack("<I", len(datagram))
+    return build_record(RECORD_MEDIA, body + datagram[off:end])
 
 
 def stream_params(brightness: int = 50, contrast: int = 50) -> bytes:
@@ -186,6 +246,21 @@ class FakeCamConfig:
     led_off: bool = False
     brightness: int = 50
     contrast: int = 50
+    # SD card model (class 0x0f). sd_enabled=False is a camera without SD support: it never answers class 0x0f.
+    sd_enabled: bool = False
+    no_card: bool = False  # card slot empty: size / free 0 / 0, empty list
+    sd_size: int = 30434  # MiB
+    sd_free: int = 29315  # MiB
+    sd_files: list[tuple[str, int, int, int]] | None = None  # None = the six sample recordings
+    sd_recording: bool = False
+    sd_fragment: int = 600  # list datagram bytes per reliable frame
+    sd_dup: bool = False  # send every list frame twice with the same packet id
+    sd_drop_first: bool = False  # lose the last fragment of the first list transmission
+    sd_format_delay: float = 0.0  # seconds until a format wipes the card
+    sd_revert: bool = False  # accept SD / IR writes (and push the old values) without applying them
+    sd_no_ack: bool = False  # never answer an SD or IR write
+    ir_mode: int = 0  # night-vision schedule of the camera
+    ir_words: tuple[int, int, int] = (0, 0, 0)
     jpeg: bytes = FAKE_JPEG  # frame content of the live stream
     audio_period: float = 0.12  # seconds between audio blocks (sent when live mask bit 1 is set)
 
@@ -240,6 +315,21 @@ class FakeCam:
         self.flip_count = 0
         self.mirror_count = 0
         self._pusher: asyncio.Task | None = None
+        # SD card / schedule model.
+        self.sd_size = 0 if self.cfg.no_card else self.cfg.sd_size
+        self.sd_free = 0 if self.cfg.no_card else self.cfg.sd_free
+        files = SAMPLE_FILES if self.cfg.sd_files is None else self.cfg.sd_files
+        self.sd_files = [] if self.cfg.no_card else list(files)
+        self.sd_mode, self.sd_clip, self.sd_voice, self.sd_loop = 2, 3, True, True
+        self.sd_schedule = (0xFFFFFFFF,) * 21
+        self.sd_commands: list[tuple[int, int, bytes]] = []  # every class 0x0f / 0x13 sub 2 command received
+        self.format_count = 0  # format records (0x0f / 4) received
+        self.list_ids: set[int] = set()  # low 16 bits of the list packet ids sent completely
+        self.acked_ids: set[int] = set()  # frame ids the client acknowledged
+        self.ir_mode = self.cfg.ir_mode
+        self.ir_words = self.cfg.ir_words
+        self._pktid = 0
+        self._tasks: list[asyncio.Task] = []
 
     async def start(self) -> None:
         loop = asyncio.get_running_loop()
@@ -254,7 +344,7 @@ class FakeCam:
         )
 
     async def stop(self) -> None:
-        for task in (self._streamer, self._audio, self._pusher):
+        for task in (self._streamer, self._audio, self._pusher, *self._tasks):
             if task:
                 task.cancel()
         for p in (self.search, self.session, self.info):
@@ -313,6 +403,10 @@ class FakeCam:
         for rec in split_records(data):
             if rec.type == RECORD_ACK:
                 self.ack_items += rec.raw[0x0F]
+                for k in range(rec.raw[0x0F]):  # items 01 02 00 00 | u16 id | ff ff
+                    item = rec.raw[0x10 + 8 * k : 0x18 + 8 * k]
+                    if len(item) == 8 and item[0] == 1:
+                        self.acked_ids.add(struct.unpack_from("<H", item, 4)[0])
             elif rec.type == RECORD_CONTROL:
                 self._on_control(proto, parse_control(rec.type, rec.raw), addr)
 
@@ -368,6 +462,12 @@ class FakeCam:
             if rec.payload[:1] == b"\x01":
                 self.ota_urls.append(rec.payload[4:].split(b"\x00")[0].decode("ascii"))
             self._send_control(proto, 0x1A, 0, b"", RECORD_CONTROL_RESPONSE)
+            return
+        if rec.cls == 0x0F:
+            self._on_sd(proto, rec)
+            return
+        if (rec.cls, rec.sub) == (0x13, 2):
+            self._on_ir_write(proto, rec)
             return
         if self._is_setting(rec.cls, rec.sub):
             self._on_setting(proto, rec, addr)
@@ -435,7 +535,7 @@ class FakeCam:
         if (cls, sub) == (0x1A, 0):
             return device_info_record()
         if (cls, sub) == (0x13, 1):
-            return settings_record(self.ir, self.led_off)
+            return settings_record(self.ir, self.led_off, self.ir_mode, self.ir_words)
         if cls == CLASS_LIVE:
             return stream_params(self.brightness, self.contrast)
         return battery_push(self.cfg.percent, self.cfg.charging, self.cfg.millivolt)
@@ -480,7 +580,97 @@ class FakeCam:
         """Send the empty type 2 acknowledgement (sub 0) and the pushed settings record."""
         self._send_control(proto, cls, 0, b"", RECORD_CONTROL_RESPONSE)
         if cls == 0x13 and not self.cfg.no_push:
-            self._send_control(proto, 0x13, 1, settings_record(self.ir, self.led_off))
+            self._send_control(proto, 0x13, 1, settings_record(self.ir, self.led_off, self.ir_mode, self.ir_words))
+
+    # ------------------------------------------------------------- SD card and schedule
+
+    def sd_config(self) -> bytes:
+        """The 120 byte record of the current card state."""
+        return sd_config_record(
+            status=int(self.cfg.sd_recording),
+            mode=self.sd_mode,
+            clip=self.sd_clip,
+            voice=self.sd_voice,
+            loop=self.sd_loop,
+            size=self.sd_size,
+            free=self.sd_free,
+            schedule=self.sd_schedule,
+        )
+
+    def _send_sd_config(self, proto) -> None:
+        """Like the real camera: the empty type 2 acknowledgement first, then the type 1 record."""
+        self._send_control(proto, 0x0F, 0, b"", RECORD_CONTROL_RESPONSE)
+        self._send_control(proto, 0x0F, 0, self.sd_config())
+
+    def _on_sd(self, proto, rec) -> None:
+        """Class 0x0f: read (0), write (1), list (2), format (4); other subs are only recorded."""
+        self.sd_commands.append((rec.cls, rec.sub, rec.payload))
+        if rec.sub in (3, 6, 8):
+            self.forbidden.append((rec.cls, rec.sub))  # playback / delete, download, thumbnail
+        if rec.sub == 0:
+            self.status_requests.append((rec.cls, rec.sub))
+        if not self.cfg.sd_enabled:
+            return  # a camera without SD support stays silent
+        if rec.sub == 0:
+            self._send_sd_config(proto)
+        elif rec.sub == 1 and len(rec.payload) == 120:
+            if self.cfg.sd_no_ack:
+                return
+            if not self.cfg.sd_revert:
+                self.sd_mode = struct.unpack_from("<I", rec.payload, 0x08)[0]
+                self.sd_clip = struct.unpack_from("<I", rec.payload, 0x10)[0]
+                self.sd_voice, self.sd_loop = bool(rec.payload[0x14]), bool(rec.payload[0x15])
+                self.sd_schedule = struct.unpack_from("<21I", rec.payload, 0x1C)
+            self._send_sd_config(proto)  # the camera re-sends sub 0 after a set
+        elif rec.sub == 2:
+            self._send_control(proto, 0x0F, 2, b"", RECORD_CONTROL_RESPONSE)
+            if self.sd_size > 0:
+                body = sd_list_payload(self.sd_files)
+                datagram = struct.pack("<5I", 2, 0x0F, 2, len(body), 0) + body
+                self._tasks.append(asyncio.get_running_loop().create_task(self._send_list(proto, datagram)))
+        elif rec.sub == 4 and not rec.payload:
+            self.format_count += 1
+            if self.sd_size > 0:
+                self._tasks.append(asyncio.get_running_loop().create_task(self._wipe()))
+
+    async def _wipe(self) -> None:
+        """Wipe the card after the configured delay (free = size, no recordings)."""
+        await asyncio.sleep(self.cfg.sd_format_delay)
+        self.sd_free, self.sd_files = self.sd_size, []
+
+    async def _send_list(self, proto, datagram: bytes) -> None:
+        """Send the list in reliable frames, repeated with a new packet id until one frame is acknowledged."""
+        frag = self.cfg.sd_fragment
+        for rnd in range(8):
+            self._pktid += 1
+            pktid = self._pktid
+            frames = [
+                reliable_frame(pktid, datagram, off, min(off + frag, len(datagram)))
+                for off in range(0, len(datagram), frag)
+            ]
+            if self.cfg.sd_drop_first and rnd == 0 and len(frames) > 1:
+                frames = frames[:-1]  # a lost last fragment: the client has to wait for the re-send
+            else:
+                self.list_ids.add(pktid & 0xFFFF)
+            for frame in frames:
+                for _ in range(2 if self.cfg.sd_dup else 1):
+                    if self.client is not None:
+                        proto.transport.sendto(frame, self.client)
+            await asyncio.sleep(0.15)
+            if pktid & 0xFFFF in self.acked_ids and pktid & 0xFFFF in self.list_ids:
+                return
+
+    def _on_ir_write(self, proto, rec) -> None:
+        """Class 0x13 / sub 2: apply the 40 byte schedule record, acknowledge it and push the settings."""
+        self.sd_commands.append((rec.cls, rec.sub, rec.payload))
+        if self.cfg.sd_no_ack:
+            return
+        if len(rec.payload) == 40 and not self.cfg.sd_revert:
+            self.ir_mode, *words = struct.unpack_from("<4I", rec.payload, 0x14)
+            self.ir_words = tuple(words)
+        self._send_control(proto, 0x13, 0, b"", RECORD_CONTROL_RESPONSE)
+        if not self.cfg.no_push:
+            self._send_control(proto, 0x13, 1, settings_record(self.ir, self.led_off, self.ir_mode, self.ir_words))
 
     async def _push_status(self, proto) -> None:
         """Push device info, Wi-Fi list and battery after login, then the battery repeatedly."""

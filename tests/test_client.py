@@ -156,7 +156,7 @@ async def test_status_poll_sends_reads_only(status_cam: FakeCam) -> None:
     await client.async_read_status(wait=2)
     await client.async_read_status(wait=2)  # second poll: versions are known already
     await asyncio.sleep(0.1)
-    assert set(status_cam.status_requests) <= {(0x22, 0), (0xE, 2), (0x1A, 0), (0x13, 1)}
+    assert set(status_cam.status_requests) <= {(0x0F, 0), (0x22, 0), (0xE, 2), (0x1A, 0), (0x13, 1)}
     assert status_cam.status_requests.count((0x1A, 0)) == 1  # device info only until known
     assert status_cam.raw_commands == []  # nothing else, in particular never 0x22 / 5
     assert (0x22, 5) not in status_cam.status_requests

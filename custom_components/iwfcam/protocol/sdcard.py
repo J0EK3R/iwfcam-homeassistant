@@ -1,0 +1,562 @@
+"""SD card (control class 0x0f) and night-vision schedule (class 0x13 / sub 2) records.
+
+Port of ``internal/protocol/sdcard.go``, ``irschedule.go`` and ``reliable.go`` of the Go
+bridge; ``docs/sdcard.md`` of that repository describes the wire format. Everything here is a
+pure function or a small value object, no I/O.
+
+Facts, as observed on real cameras: the capacity and free space are **MiB** (binary megabytes),
+a camera without a card reports ``0 / 0``, ``nRecLong`` is in **minutes**, ``nRecStatus`` is 0
+(idle) or 1 (recording). ``RecStart`` / ``RecEnd`` are the camera's **local wall clock** as a
+``time_t`` without a time zone: they are exposed as naive local ISO strings and never converted.
+
+Safety rule of this module: :func:`build_guarded` is the only way the integration builds a record
+that can change the camera beyond the plain settings writes. It builds exactly 0x0f/0 and 0x0f/2
+(reads), 0x0f/1 (the 120 byte record), 0x0f/4 (format: empty payload **and** an explicit
+``confirm_erase``) and 0x13/2 (the 40 byte IR record). Playback / delete (0x0f/3), download
+(0x0f/6) and thumbnail (0x0f/8) cannot be built. The two writes 0x0f/1 and 0x13/2 are derived
+from static analysis and have not been verified on real hardware: they are only ever sent as a
+read-modify-write of the record the camera just reported, with a read-back comparison.
+"""
+
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+
+from .control import ControlRecord, build_control
+from .packet import ShortPacketError
+
+# --- class 0x0f -------------------------------------------------------------
+CLASS_SD = 0x0F
+SUB_SD_READ = 0  # status + record settings (120 bytes)
+SUB_SD_WRITE = 1  # record settings (the same 120 bytes)
+SUB_SD_LIST = 2  # recordings list
+SUB_SD_FORMAT = 4  # format the card (empty payload)
+
+SD_CONFIG_LEN = 120
+_FILE_HEADER_LEN = 12
+_FILE_ENTRY_LEN = 108
+MAX_SD_FILES = 5000  # the camera's own cap
+_NAME_FIELD = 0x24  # name field length inside an entry
+_NAME_PRINTABLE = 0x22  # leading name bytes that must be printable
+
+# Offsets inside the 120 byte config record.
+_OFF_FORMAT = 0x00
+_OFF_STATUS = 0x04
+_OFF_MODE = 0x08
+_OFF_SIZE_WH = 0x0C
+_OFF_LONG = 0x10
+_OFF_VOICE = 0x14
+_OFF_LOOP = 0x15
+_OFF_TAGS = 0x16
+_OFF_PLAYER = 0x18
+_OFF_SCHEDULE = 0x1C
+_OFF_CAPACITY = 0x70
+_OFF_FREE = 0x74
+
+# Recording modes.
+REC_MODE_OFF = 0
+REC_MODE_EVENT = 1
+REC_MODE_SCHEDULE = 2
+REC_MODE_NAMES = ("off", "event", "schedule")
+
+# Range of the clip length (minutes) the integration will write.
+MIN_CLIP_MINUTES = 1
+MAX_CLIP_MINUTES = 30
+
+# --- class 0x13 / sub 2 (IR schedule) ---------------------------------------
+CLASS_IR = 0x13
+SUB_IR_SET = 2
+IR_RECORD_LEN = 40
+_IR_OFF_MODE = 0x14
+_IR_OFF_WORDS = 0x18
+IR_MODE_ACTIVE = 2
+IR_SLOTS = 96
+IR_SLOT_MINUTES = 15
+DAY_MINUTES = 24 * 60
+
+
+class SdValueError(ValueError):
+    """A setting value outside its allowed range (nothing was sent)."""
+
+
+class SdNoCardError(ConnectionError):
+    """The operation needs an SD card and none is present (or the state is not a plain size)."""
+
+
+class SdNotAllowedError(ValueError):
+    """A record outside the documented SD / IR commands was requested (nothing was built)."""
+
+
+# ----------------------------------------------------------------- config record
+
+
+def _need(payload: bytes, minimum: int, what: str) -> None:
+    """Raise ShortPacketError when the payload is shorter than ``minimum``."""
+    if len(payload) < minimum:
+        raise ShortPacketError(f"{what} too short: {len(payload)} < {minimum} bytes")
+
+
+@dataclass(slots=True, frozen=True)
+class SdConfig:
+    """Decoded 120 byte config + status record. ``raw`` is kept for the read-modify-write."""
+
+    rec_status: int  # 0 idle, 1 recording
+    rec_mode: int  # 0 off, 1 event, 2 schedule
+    width: int
+    height: int
+    rec_long: int  # clip length in MINUTES
+    voice: bool  # record audio
+    loop: bool  # overwrite the oldest recordings when full
+    size_raw: int  # capacity in MiB as a signed value; 0 = no card; negative = sentinel
+    free_raw: int  # free space in MiB
+    raw: bytes = field(repr=False)
+
+    @property
+    def card_present(self) -> bool:
+        """True for a plain positive capacity; sentinels and 0 are never a usable card."""
+        return self.size_raw > 0
+
+    @property
+    def total_mib(self) -> int:
+        """Capacity in MiB (0 without a card or for a sentinel)."""
+        return max(self.size_raw, 0)
+
+    @property
+    def free_mib(self) -> int:
+        """Free space in MiB (0 without a card or for a sentinel)."""
+        return max(self.free_raw, 0)
+
+    @property
+    def recording(self) -> bool:
+        """True while a recording is in progress."""
+        return self.rec_status == 1
+
+
+def parse_sd_config(payload: bytes) -> SdConfig:
+    """Decode the config record; ``ShortPacketError`` below 120 bytes, longer is tolerated."""
+    _need(payload, SD_CONFIG_LEN, "SD card record")
+    (status, mode) = struct.unpack_from("<II", payload, _OFF_STATUS)
+    width, height = struct.unpack_from("<HH", payload, _OFF_SIZE_WH)
+    (rec_long,) = struct.unpack_from("<I", payload, _OFF_LONG)
+    size, free = struct.unpack_from("<ii", payload, _OFF_CAPACITY)
+    return SdConfig(
+        rec_status=status,
+        rec_mode=mode,
+        width=width,
+        height=height,
+        rec_long=rec_long,
+        voice=payload[_OFF_VOICE] != 0,
+        loop=payload[_OFF_LOOP] != 0,
+        size_raw=size,
+        free_raw=free,
+        raw=bytes(payload[:SD_CONFIG_LEN]),
+    )
+
+
+@dataclass(slots=True, frozen=True)
+class SdMutation:
+    """The record settings to change; ``None`` fields stay untouched."""
+
+    rec_mode: int | None = None
+    voice: bool | None = None
+    loop: bool | None = None
+    clip_minutes: int | None = None
+
+    @property
+    def empty(self) -> bool:
+        """True when nothing is to be changed."""
+        return self.rec_mode is None and self.voice is None and self.loop is None and self.clip_minutes is None
+
+    def validate(self) -> None:
+        """Raise :class:`SdValueError` for a value outside mode 0..2 / clip 1..30 minutes."""
+        if self.rec_mode is not None and not 0 <= self.rec_mode <= REC_MODE_SCHEDULE:
+            raise SdValueError(f"recording mode {self.rec_mode} is not in 0..2")
+        if self.clip_minutes is not None and not MIN_CLIP_MINUTES <= self.clip_minutes <= MAX_CLIP_MINUTES:
+            raise SdValueError(f"clip length {self.clip_minutes} is not in {MIN_CLIP_MINUTES}..{MAX_CLIP_MINUTES}")
+
+    def matches(self, cfg: SdConfig) -> bool:
+        """True when ``cfg`` (a read-back) carries every changed value."""
+        return (
+            (self.rec_mode is None or self.rec_mode == cfg.rec_mode)
+            and (self.voice is None or self.voice == cfg.voice)
+            and (self.loop is None or self.loop == cfg.loop)
+            and (self.clip_minutes is None or self.clip_minutes == cfg.rec_long)
+        )
+
+
+def with_changes(cfg: SdConfig, change: SdMutation) -> bytes:
+    """The 120 byte payload of a settings write.
+
+    A copy of the record the camera reported with ONLY the four settings fields (mode @0x08,
+    clip @0x10, audio @0x14, loop @0x15) replaced; status fields, resolution and the record
+    time-slot schedule are echoed unchanged. A record whose capacity is a negative sentinel is
+    refused (:class:`SdNoCardError`): the camera is not in a plain state.
+    """
+    change.validate()
+    if cfg.size_raw < 0 or cfg.free_raw < 0:
+        raise SdNoCardError(f"card state is not a plain size ({cfg.size_raw} / {cfg.free_raw})")
+    out = bytearray(cfg.raw)
+    if change.rec_mode is not None:
+        struct.pack_into("<I", out, _OFF_MODE, change.rec_mode)
+    if change.clip_minutes is not None:
+        struct.pack_into("<I", out, _OFF_LONG, change.clip_minutes)
+    if change.voice is not None:
+        out[_OFF_VOICE] = int(change.voice)
+    if change.loop is not None:
+        out[_OFF_LOOP] = int(change.loop)
+    return bytes(out)
+
+
+# ------------------------------------------------------------------ recordings list
+
+
+@dataclass(slots=True, frozen=True)
+class SdFile:
+    """One recording. ``start`` / ``end`` are the camera's local wall clock as ``time_t`` (no zone)."""
+
+    name: str
+    dbpath: str
+    start: int
+    end: int
+    size: int  # bytes
+
+    @staticmethod
+    def _naive(value: int) -> str:
+        """A camera-local ``time_t`` as a naive ISO string (no zone designator, never converted)."""
+        return datetime.fromtimestamp(value, UTC).replace(tzinfo=None).isoformat()
+
+    @property
+    def start_local(self) -> str:
+        """Start as naive local ISO text, e.g. ``2026-12-09T08:20:14``."""
+        return self._naive(self.start)
+
+    @property
+    def end_local(self) -> str:
+        """End as naive local ISO text."""
+        return self._naive(self.end)
+
+    @property
+    def duration_s(self) -> int:
+        """End minus start in seconds (0 when the end precedes the start)."""
+        return max(self.end - self.start, 0)
+
+
+def _c_string(data: bytes) -> str:
+    """Text up to the first NUL; control characters and non-ASCII bytes become ``?``."""
+    nul = data.find(b"\x00")
+    if nul >= 0:
+        data = data[:nul]
+    return "".join(chr(b) if 0x20 <= b <= 0x7E else "?" for b in data)
+
+
+def _printable_name(entry: bytes) -> bool:
+    """True for a non-empty entry name whose leading bytes are printable (the camera's own check)."""
+    if entry[0] == 0:
+        return False
+    for b in entry[:_NAME_PRINTABLE]:
+        if b == 0:
+            return True
+        if b < 0x20 or b > 0x7E:
+            return False
+    return True
+
+
+def parse_sd_files(payload: bytes) -> tuple[list[SdFile], int]:
+    """Decode the list payload: ``u32 count | u32 tag | u32 format`` then 108 byte entries.
+
+    The count is recomputed from the length (the length is authoritative when the header
+    disagrees), trailing entries with a non-printable name are dropped and at most 5000 entries
+    are returned. Returns the files and the count announced by the header.
+    """
+    _need(payload, _FILE_HEADER_LEN, "recordings list")
+    (declared,) = struct.unpack_from("<I", payload, 0)
+    count = min((len(payload) - _FILE_HEADER_LEN) // _FILE_ENTRY_LEN, MAX_SD_FILES)
+    while count > 0 and not _printable_name(payload[_FILE_HEADER_LEN + (count - 1) * _FILE_ENTRY_LEN :]):
+        count -= 1
+    files = []
+    for i in range(count):
+        base = _FILE_HEADER_LEN + i * _FILE_ENTRY_LEN
+        entry = payload[base : base + _FILE_ENTRY_LEN]
+        start, end, size = struct.unpack_from("<III", entry, 0x60)
+        files.append(SdFile(_c_string(entry[:_NAME_FIELD]), _c_string(entry[0x48:0x60]), start, end, size))
+    return files, declared
+
+
+# -------------------------------------------------------- control over reliable frames
+
+# A type 3 record whose u32 at 0x0c is this value carries a control datagram (not video / audio).
+RELIABLE_SUBTYPE = 0x00030001
+_RELIABLE_HEADER_LEN = 0x20
+# Firmware per-message cap (0xd1a0) plus slack for the datagram header.
+MAX_RELIABLE_DATAGRAM = 0xD1A0 + 0x40
+RELIABLE_EXPIRY = 10.0  # seconds after which an unfinished packet id is dropped
+RELIABLE_MAX_PENDING = 16  # concurrently incomplete packet ids
+RELIABLE_DONE_KEEP = 64  # finished packet ids remembered for the de-duplication
+_DATAGRAM_HEADER_LEN = 0x14
+
+
+def is_reliable_control(raw: bytes) -> bool:
+    """True for a type 3 record that carries a control datagram (subtype word 0x00030001)."""
+    return len(raw) >= _RELIABLE_HEADER_LEN and struct.unpack_from("<I", raw, 0x0C)[0] == RELIABLE_SUBTYPE
+
+
+def reliable_ack_id(raw: bytes) -> int:
+    """The id to acknowledge: the low 16 bits of the packet id (u32 at 0x10)."""
+    return struct.unpack_from("<I", raw, 0x10)[0] & 0xFFFF
+
+
+@dataclass(slots=True)
+class _Pending:
+    """Fragments collected for one packet id."""
+
+    dglen: int
+    started: float
+    frags: dict[int, bytes] = field(default_factory=dict)  # fragment offset -> data
+
+    def assemble(self) -> bytes | None:
+        """Join the fragments when they cover ``[0, dglen)`` without a gap."""
+        buf = bytearray()
+        for off in sorted(self.frags):
+            if off > len(buf):
+                return None  # gap
+            data = self.frags[off]
+            if off + len(data) > len(buf):
+                buf += data[len(buf) - off :]
+        return bytes(buf[: self.dglen]) if len(buf) >= self.dglen else None
+
+
+class ReliableControlReassembler:
+    """Reassembles control datagrams carried by reliable frames, per packet id.
+
+    The camera re-sends a whole reply with a NEW packet id until it sees an ACK, so duplicates of
+    an unfinished or finished packet id are ignored while a re-send with a new id is delivered
+    again. Memory is bounded (pending ids, remembered finished ids, datagram size).
+    """
+
+    def __init__(self) -> None:
+        self._pending: dict[int, _Pending] = {}
+        self._done: list[int] = []
+
+    def add(self, raw: bytes, now: float) -> bytes | None:
+        """Feed one frame (a complete type 3 record); return the datagram it completed, if any."""
+        if not is_reliable_control(raw):
+            return None
+        for pid in [p for p, item in self._pending.items() if now - item.started > RELIABLE_EXPIRY]:
+            del self._pending[pid]
+        pid, dglen, _flag, off = struct.unpack_from("<IIII", raw, 0x10)
+        data = raw[_RELIABLE_HEADER_LEN:]
+        if pid in self._done or dglen == 0 or dglen > MAX_RELIABLE_DATAGRAM or off >= dglen:
+            return None
+        if off == 0:
+            if len(data) < 4:
+                return None
+            data = data[4:]  # strip the datagram length prefix
+        pending = self._pending.get(pid)
+        if pending is None:
+            while len(self._pending) >= RELIABLE_MAX_PENDING:  # bound what a flood can use
+                oldest = min(self._pending, key=lambda p: self._pending[p].started)
+                del self._pending[oldest]
+            pending = self._pending[pid] = _Pending(dglen, now)
+        if pending.dglen != dglen:
+            return None  # inconsistent announcements for one id
+        pending.frags[off] = bytes(data)
+        datagram = pending.assemble()
+        if datagram is None:
+            return None
+        del self._pending[pid]
+        self._done.append(pid)
+        del self._done[: -RELIABLE_DONE_KEEP]
+        return datagram
+
+
+def parse_control_datagram(datagram: bytes) -> ControlRecord:
+    """Decode a reassembled control datagram: ``u32 type | class | sub | plen | flag | payload``."""
+    _need(datagram, _DATAGRAM_HEADER_LEN, "control datagram")
+    rec_type, cls, sub, plen = struct.unpack_from("<IIII", datagram, 0)
+    payload = bytes(datagram[_DATAGRAM_HEADER_LEN : _DATAGRAM_HEADER_LEN + plen])
+    return ControlRecord(rec_type, 0, cls, sub, payload, b"")
+
+
+# --------------------------------------------------------------- night-vision schedule
+
+
+@dataclass(slots=True, frozen=True)
+class IrWindow:
+    """One ON window in minutes of the day; ``on > off`` wraps past midnight."""
+
+    on_min: int
+    off_min: int
+
+    @property
+    def text(self) -> str:
+        """``HH:MM-HH:MM``."""
+        return f"{_clock(self.on_min)}-{_clock(self.off_min)}"
+
+
+def _clock(minutes: int) -> str:
+    """Minutes of the day as ``HH:MM``."""
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+@dataclass(slots=True, frozen=True)
+class IrSchedule:
+    """Decoded schedule of the 0x13/1 record; ``raw`` is kept for the read-modify-write."""
+
+    mode: int  # 0 = not set, 2 = active
+    words: tuple[int, int, int]  # 96 slots of 15 minutes, LSB first
+    raw: bytes = field(repr=False, default=b"")
+
+    @property
+    def enabled(self) -> bool:
+        """True when the schedule is switched on (mode non-zero)."""
+        return self.mode != 0
+
+    @property
+    def windows(self) -> list[IrWindow]:
+        """The ON windows of the mask."""
+        return decode_ir_windows(self.words)
+
+    @property
+    def text(self) -> str:
+        """``19:15-05:15`` (several windows separated by a comma) or ``off``."""
+        windows = self.windows
+        if not self.enabled or not windows:
+            return "off"
+        return ",".join(w.text for w in windows)
+
+
+def parse_ir_schedule(payload: bytes) -> IrSchedule:
+    """Decode mode (@0x14) and the three mask words (@0x18) of a 0x13/1 payload (>= 0x24 bytes)."""
+    _need(payload, _IR_OFF_WORDS + 12, "settings record")
+    (mode,) = struct.unpack_from("<I", payload, _IR_OFF_MODE)
+    words = struct.unpack_from("<III", payload, _IR_OFF_WORDS)
+    return IrSchedule(mode, words, bytes(payload))
+
+
+def encode_ir_window(on_min: int, off_min: int) -> tuple[int, int, int]:
+    """The three mask words for ON at ``on_min`` and OFF at ``off_min`` (minutes of the day).
+
+    Both must be multiples of 15 in 0..1425 and different; ``on > off`` wraps past midnight.
+    """
+    for m in (on_min, off_min):
+        if not 0 <= m < DAY_MINUTES or m % IR_SLOT_MINUTES:
+            raise SdValueError(f"time {_clock(max(m, 0))} is not on the 15 minute grid 00:00..23:45")
+    if on_min == off_min:
+        raise SdValueError("the on and off time must differ")
+    words = [0, 0, 0]
+    for i in range(IR_SLOTS):
+        m = i * IR_SLOT_MINUTES
+        on = (m < off_min or m >= on_min) if on_min > off_min else on_min <= m < off_min
+        if on:
+            words[i // 32] |= 1 << (i % 32)
+    return words[0], words[1], words[2]
+
+
+def decode_ir_windows(words: tuple[int, int, int]) -> list[IrWindow]:
+    """Turn the mask into ON windows.
+
+    A run touching midnight on both ends is merged into one wrapping window (``on > off``); a
+    window that ends at midnight is reported with ``off`` 0. A completely set mask is the single
+    window 00:00-00:00 (always on); an empty mask yields no window.
+    """
+    bits = [bool(words[i // 32] >> (i % 32) & 1) for i in range(IR_SLOTS)]
+    runs: list[tuple[int, int]] = []  # slots [start, end)
+    i = 0
+    while i < IR_SLOTS:
+        if not bits[i]:
+            i += 1
+            continue
+        j = i
+        while j < IR_SLOTS and bits[j]:
+            j += 1
+        runs.append((i, j))
+        i = j
+    if not runs:
+        return []
+    if runs == [(0, IR_SLOTS)]:
+        return [IrWindow(0, 0)]
+    wraps = len(runs) > 1 and runs[0][0] == 0 and runs[-1][1] == IR_SLOTS
+    out: list[IrWindow] = []
+    for idx, (start, end) in enumerate(runs):
+        if wraps and idx == 0:
+            continue  # merged into the last run
+        if wraps and idx == len(runs) - 1:
+            out.append(IrWindow(start * IR_SLOT_MINUTES, runs[0][1] * IR_SLOT_MINUTES))
+        else:
+            off = end * IR_SLOT_MINUTES
+            out.append(IrWindow(start * IR_SLOT_MINUTES, 0 if off == DAY_MINUTES else off))
+    return out
+
+
+@dataclass(slots=True, frozen=True)
+class IrChange:
+    """A schedule write: either ``disable`` or an ON window."""
+
+    disable: bool = False
+    on_min: int = 0
+    off_min: int = 0
+
+    def target(self) -> tuple[int, tuple[int, int, int]]:
+        """The mode and mask the change asks for (disabling writes mode 0 and an empty mask)."""
+        if self.disable:
+            return 0, (0, 0, 0)
+        return IR_MODE_ACTIVE, encode_ir_window(self.on_min, self.off_min)
+
+    def matches(self, schedule: IrSchedule) -> bool:
+        """True when a read-back schedule is the requested one."""
+        mode, words = self.target()
+        return schedule.mode == mode and schedule.words == words
+
+
+def ir_with_schedule(current: IrSchedule, mode: int, words: tuple[int, int, int]) -> bytes:
+    """The 40 byte payload of the write: the record the camera reported, mode and words replaced."""
+    if len(current.raw) < IR_RECORD_LEN:
+        raise ShortPacketError(f"settings record has {len(current.raw)} bytes, {IR_RECORD_LEN} needed")
+    out = bytearray(current.raw[:IR_RECORD_LEN])
+    struct.pack_into("<I", out, _IR_OFF_MODE, mode)
+    struct.pack_into("<III", out, _IR_OFF_WORDS, *words)
+    return bytes(out)
+
+
+# ------------------------------------------------------------------- the guarded gate
+
+# Commands only the dedicated, guarded entities may send (0x0f subs 1 / 3 / 4 / 6 / 8 and 0x13 / 2):
+# the generic raw command path refuses them (see :func:`is_guarded_command`).
+GUARDED_COMMANDS: frozenset[tuple[int, int]] = frozenset(
+    {(CLASS_SD, 1), (CLASS_SD, 3), (CLASS_SD, 4), (CLASS_SD, 6), (CLASS_SD, 8), (CLASS_IR, SUB_IR_SET)}
+)
+
+
+def is_guarded_command(cls: int, sub: int) -> bool:
+    """True for commands that change the card or the schedule and must not go through the raw path.
+
+    SD settings write (0x0f/1), playback / delete (3), format (4), download (6), thumbnail (8) and
+    the IR schedule write (0x13/2). The plain reads 0x0f/0, 0x0f/2 and 0x13/1 stay available.
+    """
+    return (cls, sub) in GUARDED_COMMANDS
+
+
+def build_guarded(session: int, cls: int, sub: int, payload: bytes = b"", *, confirm_erase: bool = False) -> bytes:
+    """Build a record of the guarded commands; ``SdNotAllowedError`` for everything else.
+
+    Builds only 0x0f/0 and 0x0f/2 (empty reads), 0x0f/1 (exactly 120 bytes), 0x0f/4 (empty AND
+    ``confirm_erase``) and 0x13/2 (exactly 40 bytes). The format without ``confirm_erase`` is
+    refused before any record exists.
+    """
+    payload = bytes(payload)
+    allowed = False
+    if cls == CLASS_SD and sub in (SUB_SD_READ, SUB_SD_LIST):
+        allowed = not payload
+    elif cls == CLASS_SD and sub == SUB_SD_WRITE:
+        allowed = len(payload) == SD_CONFIG_LEN
+    elif cls == CLASS_SD and sub == SUB_SD_FORMAT:
+        if not payload and not confirm_erase:
+            raise SdNotAllowedError("formatting needs an explicit confirmation")
+        allowed = not payload
+    elif cls == CLASS_IR and sub == SUB_IR_SET:
+        allowed = len(payload) == IR_RECORD_LEN
+    if not allowed:
+        raise SdNotAllowedError(f"class 0x{cls:x} / sub 0x{sub:x} ({len(payload)} bytes) is not an allowed SD command")
+    return build_control(session, cls, sub, payload)
