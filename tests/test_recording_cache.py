@@ -46,9 +46,9 @@ def test_partial_files_go_first_and_running_downloads_stay(tmp_path: Path) -> No
     done = _put(cache, "e1", "a.avi", 300, 100)
     stale = _put(cache, "e1", "b.avi.part", 300, 900)  # newer, but a leftover of a failed download
     running = _put(cache, "e1", "c.avi.part", 300, 50)
-    cache.make_room(200, keep=frozenset({running}))
+    cache.make_room(200, reserved={running: 300})
     assert not stale.exists() and done.exists() and running.exists()
-    cache.make_room(500, keep=frozenset({running}))  # the running download is never evicted
+    cache.make_room(500, reserved={running: 300})  # the running download is never evicted
     assert running.exists() and not done.exists()
 
 
@@ -85,3 +85,26 @@ def test_removing_a_camera_deletes_its_recordings_only(tmp_path: Path) -> None:
     kept = _put(cache, "e2", "a.avi", 100, 100)
     cache.remove_entry("e1")
     assert not gone.exists() and not gone.parent.exists() and kept.exists()
+
+
+def test_reservations_count_with_their_full_size(tmp_path: Path) -> None:
+    """Running downloads are partial files that grow: only their final size protects the quota."""
+    cache = RecordingCache(tmp_path, 1000)
+    first = _put(cache, "e1", "a.avi.part", 0, 100)  # nothing written yet, 600 bytes reserved
+    cache.make_room(300, reserved={first: 600})  # 600 + 300 fit
+    with pytest.raises(CacheFullError):
+        cache.make_room(500, reserved={first: 600})  # 600 + 500 do not, however empty the file is
+    done = _put(cache, "e2", "b.avi", 300, 50)
+    cache.make_room(100, reserved={first: 600})  # 600 + 300 + 100 fit exactly
+    assert done.exists()
+    cache.make_room(200, reserved={first: 600})  # one more byte of need pushes the oldest file out
+    assert not done.exists() and first.exists()
+
+
+def test_stale_partial_files_are_removed_but_running_ones_stay(tmp_path: Path) -> None:
+    cache = RecordingCache(tmp_path, 1000)
+    stale = _put(cache, "e1", "a.avi.part", 10, 100)
+    running = _put(cache, "e1", "b.avi.part", 10, 100)
+    done = _put(cache, "e1", "c.avi", 10, 100)
+    cache.remove_stale_parts("e1", {running: 10})
+    assert not stale.exists() and running.exists() and done.exists()

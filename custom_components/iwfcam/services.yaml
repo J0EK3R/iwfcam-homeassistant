@@ -54,6 +54,6 @@ download_recording:
           integration: iwfcam
     name:
       required: true
-      example: "2026-12-09_08-20-13.avi"
+      example: "2024-01-01_12-00-00.avi"
       selector:
         text:

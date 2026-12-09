@@ -43,14 +43,16 @@ def clean_cache(hass: HomeAssistant) -> Iterator[None]:
 
 @asynccontextmanager
 async def _camera(
-    hass: HomeAssistant, options: dict | None = None, **cfg
+    hass: HomeAssistant, options: dict | None = None, before=None, **cfg
 ) -> AsyncIterator[tuple[FakeCam, MockConfigEntry]]:
     fake = FakeCam(FakeCamConfig(push_period=0.1, sd_enabled=True, **cfg))
     await fake.start()
     entry = _entry()
+    entry.add_to_hass(hass)
     if options:
-        entry.add_to_hass(hass)
         hass.config_entries.async_update_entry(entry, options=options)
+    if before is not None:
+        before(entry)  # e.g. leave files in the cache folder before the setup
     try:
         with _patched({UID: fake}):
             await _setup(hass, entry)
@@ -247,3 +249,103 @@ async def test_cache_size_option_sets_the_quota(hass: HomeAssistant) -> None:
         assert entry.runtime_data.recording_store.cache.quota == 250 * 1024 * 1024
     async with _camera(hass) as (_fake, entry):
         assert entry.runtime_data.recording_store.cache.quota == 1024 * 1024 * 1024
+
+
+# ------------------------------------------------------------- review fixes (B1)
+
+
+async def test_parallel_downloads_never_exceed_the_quota(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (_fake, entry):
+        store = entry.runtime_data.recording_store
+        store.cache.quota = 60_000  # room for one ~45 kB recording, not for two
+        results = await asyncio.gather(
+            store.async_get(SAMPLE_FILES[0][0]), store.async_get(SAMPLE_FILES[1][0]), return_exceptions=True
+        )
+        failures = [r for r in results if isinstance(r, HomeAssistantError)]
+        assert len(failures) == 1 and failures[0].translation_key == "sd_cache_full"
+        assert store.cache.used() <= store.cache.quota
+        assert store._shared.reserved == {}  # every reservation ended
+
+
+async def test_format_cannot_start_in_the_window_before_a_download_runs(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _camera(hass) as (fake, entry):
+        store = entry.runtime_data.recording_store
+        guard = entry.runtime_data.recordings.format_guard
+        original = store._reserve
+
+        def reserve_then_format_starts(part, size) -> None:
+            original(part, size)
+            # A format takes its lock after the download passed its first check.
+            hass.loop.call_soon_threadsafe(lambda: asyncio.ensure_future(guard.lock.acquire()))
+
+        monkeypatch.setattr(store, "_reserve", reserve_then_format_starts)
+        with pytest.raises(HomeAssistantError) as err:
+            await store.async_get(NAME)
+        assert err.value.translation_key == "sd_busy" and fake.download_requests == []
+        assert store._shared.reserved == {} and not list((store.cache.root / entry.entry_id).glob("*"))
+
+
+async def test_a_running_download_of_another_camera_is_never_evicted(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (_fake, entry):
+        store = entry.runtime_data.recording_store
+        other = store.cache.root / "othercamera" / "2024-01-01_12-00-00.avi.part"
+        other.parent.mkdir(parents=True)
+        other.write_bytes(b"partial")
+        store._shared.reserved[other] = 20_000  # a download of a second camera is running
+        store.cache.quota = 80_000
+        old = store.cache.root / "othercamera" / "2024-01-02_12-00-00.avi"
+        old.write_bytes(bytes(30_000))
+        await store.async_get(NAME)  # needs room: the finished file goes, the running download stays
+        assert other.exists() and other.read_bytes() == b"partial" and not old.exists()
+        store._shared.reserved.pop(other)
+
+
+async def test_an_unsafe_cache_path_is_refused_cleanly(hass: HomeAssistant, hass_client) -> None:
+    outside = Path(hass.config.path("outside.avi"))
+    outside.write_bytes(fake_file(NAME, SIZE))
+
+    def plant_link(entry: MockConfigEntry) -> None:
+        folder = Path(hass.config.path(RECORDINGS_DIR)) / entry.entry_id
+        folder.mkdir(parents=True)
+        (folder / NAME).symlink_to(outside)  # a link inside the cache folder pointing out of it
+
+    try:
+        async with _camera(hass, before=plant_link) as (fake, entry):
+            store = entry.runtime_data.recording_store
+            with pytest.raises(HomeAssistantError) as err:
+                await store.async_get(NAME)
+            assert err.value.translation_key == "sd_recording_unknown"
+            client = await hass_client()
+            assert (await client.get(f"/api/iwfcam/recording/{entry.entry_id}/{NAME}")).status == 404
+            assert fake.download_requests == [] and store._shared.reserved == {}
+    finally:
+        outside.unlink(missing_ok=True)
+
+
+async def test_an_os_error_ends_the_reservation(hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch) -> None:
+    async with _camera(hass) as (_fake, entry):
+        store = entry.runtime_data.recording_store
+
+        def broken(part, size) -> None:
+            store._shared.reserved[part] = size  # the reservation was made, then the disk failed
+            raise OSError("disk error")
+
+        monkeypatch.setattr(store, "_reserve", broken)
+        with pytest.raises(HomeAssistantError) as err:
+            await store.async_get(NAME)
+        assert err.value.translation_key == "setting_failed" and store._shared.reserved == {}
+
+
+async def test_stale_partial_files_are_removed_at_setup(hass: HomeAssistant) -> None:
+    stale: list[Path] = []
+
+    def leave_partial(entry: MockConfigEntry) -> None:
+        folder = Path(hass.config.path(RECORDINGS_DIR)) / entry.entry_id
+        folder.mkdir(parents=True)
+        stale.append(folder / "2024-01-01_12-00-00.avi.part")
+        stale[0].write_bytes(b"left over from a crash")
+
+    async with _camera(hass, before=leave_partial):
+        assert stale and not stale[0].exists()

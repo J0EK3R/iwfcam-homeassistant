@@ -507,7 +507,7 @@
         },
         "name": {
           "name": "Aufnahmename",
-          "description": "Der Dateiname aus der Aufnahmeliste, zum Beispiel 2026-12-09_08-20-13.avi."
+          "description": "Der Dateiname aus der Aufnahmeliste, zum Beispiel 2024-01-01_12-00-00.avi."
         }
       }
     }

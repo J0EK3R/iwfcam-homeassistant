@@ -282,6 +282,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
         recordings,
         int(entry.options.get(CONF_RECORDING_CACHE_MB, DEFAULT_RECORDING_CACHE_MB)),
     )
+    await recording_store.async_cleanup()  # partial downloads of an earlier run
     read_recordings = status_coordinator.data is not None and status_coordinator.data.sd_total_mib is not None
     # Installed vs latest official firmware; an unreachable update service is no error.
     firmware = IWFCamFirmwareCoordinator(hass, entry, client, coordinator)

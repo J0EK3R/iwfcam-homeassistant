@@ -157,11 +157,15 @@ class IWFCamRecordingsCoordinator(DataUpdateCoordinator[RecordingList]):
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_format_not_armed")
         attempted = False
         try:
-            if guard.lock.locked() or self.client.transfer_active:  # a download must not be cut off
+            if guard.lock.locked():
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_format_busy")
             if not (self.client.status.sd_total_mib or 0) > 0:
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_no_card")
             async with guard.lock:
+                # Checked with the format lock already held: a download that starts from now on is
+                # refused by its own check (inside the transfer lock), so the two cannot overlap.
+                if self.client.transfer_active:  # a running download must not be cut off
+                    raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_format_busy")
                 attempted = True
                 _LOGGER.warning("SD card format requested for %s", self.config_entry.title)
                 await self._async_format_client()

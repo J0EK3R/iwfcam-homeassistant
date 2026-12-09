@@ -1141,6 +1141,8 @@ class IWFCamClient:
         size: int,
         write: Callable[[bytes], Awaitable[None]],
         progress: Callable[[int, int], None] | None = None,
+        *,
+        before_start: Callable[[], None] | None = None,
     ) -> None:
         """Read the recording ``name`` (``size`` bytes, from the list) chunk by chunk.
 
@@ -1150,13 +1152,28 @@ class IWFCamClient:
         placeholder and is not used. ``write`` receives the data in order. A chunk that does not
         arrive is asked for again (:data:`CHUNK_RETRIES` times); :class:`SdDownloadNoData` when the
         first chunk never comes, :class:`SdDownloadStalled` later or when the time cap ran out. Read-only
-        towards the card; one download at a time.
+        towards the card; one download at a time. ``before_start`` is called inside the transfer
+        lock, before a session is opened (it may raise to refuse the download, e.g. during a format).
         """
         if size <= 0:
             raise SdValueError("the recording size is unknown")
         build_sd_download(0, name, 0)  # validates the name before a session is opened
         deadline = time.monotonic() + DOWNLOAD_BASE + DOWNLOAD_PER_KB * (size / 1024)
-        async with self._transfer_lock, self._sd_session() as (session, collected):
+        async with self._transfer_lock:
+            if before_start is not None:
+                before_start()
+            await self._download_locked(name, size, write, progress, deadline)
+
+    async def _download_locked(
+        self,
+        name: str,
+        size: int,
+        write: Callable[[bytes], Awaitable[None]],
+        progress: Callable[[int, int], None] | None,
+        deadline: float,
+    ) -> None:
+        """The chunk loop of :meth:`async_download_sd_file` (the transfer lock is held)."""
+        async with self._sd_session() as (session, collected):
             done = 0
             first_demand = last_bump = session.last_demand
             try:

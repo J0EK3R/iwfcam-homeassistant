@@ -19,7 +19,10 @@ import asyncio
 import logging
 import os
 import shutil
+import threading
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from homeassistant.core import HomeAssistant
@@ -82,19 +85,21 @@ class RecordingCache:
         """Bytes used by all cached files and partial downloads."""
         return sum(p.stat().st_size for p in self._files())
 
-    def make_room(self, needed: int, keep: frozenset[Path] = frozenset()) -> None:
+    def make_room(self, needed: int, reserved: Mapping[Path, int] = MappingProxyType({})) -> None:
         """Delete least recently used files until ``needed`` more bytes fit into the quota.
 
-        Partial downloads of earlier (failed) attempts go first; the files in ``keep`` (running
-        downloads) count as used but are never deleted. Raises :class:`CacheFullError` when
-        ``needed`` exceeds the whole quota.
+        ``reserved`` maps the partial files of running downloads (of any camera) to the size they
+        will reach: they count with that full size (not with what is written so far) and are never
+        deleted. Other partial files (leftovers of failed attempts) go first. Raises
+        :class:`CacheFullError` when ``needed`` plus the reservations exceed the whole quota.
         """
-        if needed > self.quota:
+        held = sum(reserved.values())
+        if needed + held > self.quota:
             raise CacheFullError
-        everything = self._files()
-        used = sum(p.stat().st_size for p in everything)
+        everything = [p for p in self._files() if p not in reserved]
+        used = held + sum(p.stat().st_size for p in everything)
         deletable = sorted(
-            (p for p in everything if p not in keep),
+            everything,
             key=lambda p: (p.suffix != ".part", p.stat().st_mtime),  # .part first, then oldest
         )
         for path in deletable:
@@ -103,10 +108,34 @@ class RecordingCache:
             used -= path.stat().st_size
             path.unlink(missing_ok=True)
 
+    def remove_stale_parts(self, entry_id: str, reserved: Mapping[Path, int] = MappingProxyType({})) -> None:
+        """Delete leftover partial downloads of one camera (not those of running downloads)."""
+        if entry_id.isalnum():
+            for part in (self.root / entry_id).glob("*.part"):
+                if part not in reserved:
+                    part.unlink(missing_ok=True)
+
     def remove_entry(self, entry_id: str) -> None:
         """Delete everything of one camera (the camera was removed from Home Assistant)."""
         if entry_id.isalnum():
             shutil.rmtree(self.root / entry_id, ignore_errors=True)
+
+
+class _SharedState:
+    """What all cameras' stores share: the running downloads' reservations and one lock.
+
+    The cache folder is common to all cameras, so the quota check and the protection of running
+    downloads must be too (the check and the reservation happen under ``lock``).
+    """
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.reserved: dict[Path, int] = {}  # partial file of a running download -> size it will reach
+
+
+def _shared(hass: HomeAssistant) -> _SharedState:
+    """The shared state of this Home Assistant instance."""
+    return hass.data.setdefault(f"{DOMAIN}_recording_cache", _SharedState())
 
 
 class IWFCamRecordingStore:
@@ -125,8 +154,14 @@ class IWFCamRecordingStore:
         self.client = client
         self.recordings = recordings
         self.cache = RecordingCache(Path(hass.config.path(RECORDINGS_DIR)), quota_mb * 1024 * 1024)
+        self._shared = _shared(hass)
         self._tasks: dict[str, asyncio.Task[Path]] = {}  # running downloads by name
-        self._active: set[Path] = set()  # partial files of running downloads (never evicted)
+
+    async def async_cleanup(self) -> None:
+        """Remove partial downloads left behind by a crash or an earlier failure (once, at setup)."""
+        await self.hass.async_add_executor_job(
+            self.cache.remove_stale_parts, self.entry_id, dict(self._shared.reserved)
+        )
 
     def size_of(self, name: str) -> int:
         """Size in bytes from the recordings list; ``HomeAssistantError`` for an unknown name."""
@@ -134,14 +169,21 @@ class IWFCamRecordingStore:
         for f in data.files if data else ():
             if f.name == name:
                 return f.size
-        raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_recording_unknown")
+        raise _error("sd_recording_unknown")
 
     async def async_get(self, name: str) -> Path:
-        """The recording in the cache, downloading it first when needed (shared by concurrent calls)."""
+        """The recording in the cache, downloading it first when needed (shared by concurrent calls).
+
+        A name or cache path that is not safe (for example a link placed in the cache folder) is
+        reported like an unknown recording; nothing outside the camera's folder is ever returned.
+        """
         if not valid_recording_name(name):
-            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_recording_unknown")
+            raise _error("sd_recording_unknown")
         size = self.size_of(name)
-        cached = await self.hass.async_add_executor_job(self.cache.lookup, self.entry_id, name, size)
+        try:
+            cached = await self.hass.async_add_executor_job(self.cache.lookup, self.entry_id, name, size)
+        except ValueError as err:
+            raise _error("sd_recording_unknown") from err
         if cached is not None:
             return cached
         task = self._tasks.get(name)
@@ -155,45 +197,53 @@ class IWFCamRecordingStore:
         for task in list(self._tasks.values()):
             task.cancel()
 
+    def _refuse_during_format(self) -> None:
+        """Raise ``sd_busy`` while a format runs (also called inside the client's transfer lock)."""
+        if self.recordings.format_guard.lock.locked():
+            raise _error("sd_busy")
+
     async def _download(self, name: str, size: int) -> Path:
         """Download into ``<name>.part``, verify size and AVI header, rename atomically."""
-        if self.recordings.format_guard.lock.locked():
-            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_busy")
-        final = self.cache.path(self.entry_id, name)
-        part = final.with_name(name + ".part")
-        self._active.add(part)
+        self._refuse_during_format()
         try:
-            await self.hass.async_add_executor_job(self._prepare, part, size)
-        except CacheFullError as err:
-            self._active.discard(part)
-            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_cache_full") from err
-        handle = await self.hass.async_add_executor_job(part.open, "wb")
-        buffer = bytearray()
-
-        async def flush() -> None:
-            if buffer:
-                data = bytes(buffer)
-                buffer.clear()
-                await self.hass.async_add_executor_job(handle.write, data)
-
-        async def write(data: bytes) -> None:
-            buffer.extend(data)
-            if len(buffer) >= _FLUSH_BYTES:
-                await flush()
-
+            final = self.cache.path(self.entry_id, name)
+        except ValueError as err:
+            raise _error("sd_recording_unknown") from err
+        part = final.with_name(name + ".part")
+        handle = None
         ok = False
         try:
-            await self.client.async_download_sd_file(name, size, write)
+            try:
+                await self.hass.async_add_executor_job(self._reserve, part, size)
+            except CacheFullError as err:
+                raise _error("sd_cache_full") from err
+            handle = await self.hass.async_add_executor_job(part.open, "wb")
+            buffer = bytearray()
+
+            async def flush() -> None:
+                if buffer:
+                    data = bytes(buffer)
+                    buffer.clear()
+                    await self.hass.async_add_executor_job(handle.write, data)
+
+            async def write(data: bytes) -> None:
+                buffer.extend(data)
+                if len(buffer) >= _FLUSH_BYTES:
+                    await flush()
+
+            await self.client.async_download_sd_file(
+                name, size, write, before_start=self._refuse_during_format
+            )
             await flush()
             await self.hass.async_add_executor_job(handle.close)
             await self.hass.async_add_executor_job(self._commit, part, final, size)
             ok = True
         except SdDownloadNoData as err:
-            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_download_no_data") from err
+            raise _error("sd_download_no_data") from err
         except SdDownloadStalled as err:
-            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_download_incomplete") from err
+            raise _error("sd_download_incomplete") from err
         except ValueError as err:  # size or AVI header check failed
-            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_download_invalid") from err
+            raise _error("sd_download_invalid") from err
         except (CameraNotFoundError, LoginError, OSError, TimeoutError) as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
@@ -201,15 +251,23 @@ class IWFCamRecordingStore:
                 translation_placeholders={"error": str(err) or type(err).__name__},
             ) from err
         finally:
-            self._active.discard(part)
-            if not ok:  # a failed download never leaves a file
+            # Whatever happened: the reservation ends, and a failed download leaves no file.
+            self._shared.reserved.pop(part, None)
+            if not ok:
                 await self.hass.async_add_executor_job(self._discard, handle, part)
         _LOGGER.debug("recording cached (%d bytes)", size)
         return final
 
-    def _prepare(self, part: Path, size: int) -> None:
-        part.parent.mkdir(parents=True, exist_ok=True)
-        self.cache.make_room(size, frozenset(self._active))
+    def _reserve(self, part: Path, size: int) -> None:
+        """Make room and reserve ``size`` bytes for ``part`` in one step, under the shared lock.
+
+        The reservation counts against the quota of every other camera's download as well, so
+        several downloads at once can never exceed the quota together.
+        """
+        with self._shared.lock:
+            part.parent.mkdir(parents=True, exist_ok=True)
+            self.cache.make_room(size, self._shared.reserved)
+            self._shared.reserved[part] = size
 
     @staticmethod
     def _commit(part: Path, final: Path, size: int) -> None:
@@ -223,6 +281,12 @@ class IWFCamRecordingStore:
     @staticmethod
     def _discard(handle, part: Path) -> None:
         try:
-            handle.close()
+            if handle is not None:
+                handle.close()
         finally:
             part.unlink(missing_ok=True)
+
+
+def _error(key: str) -> HomeAssistantError:
+    """A translated error of this integration."""
+    return HomeAssistantError(translation_domain=DOMAIN, translation_key=key)
