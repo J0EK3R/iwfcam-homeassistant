@@ -145,9 +145,13 @@ def sd_config_record(
     return bytes(payload)
 
 
-def sd_list_payload(files=SAMPLE_FILES) -> bytes:
-    """Payload of the class 0x0f / sub 2 reply: 12 byte header, 108 byte entries, 8 pad bytes."""
-    out = bytearray(struct.pack("<III", len(files), 1, 1))
+def sd_list_payload(files=SAMPLE_FILES, *, total: int | None = None, header: bool = True) -> bytes:
+    """Payload of the class 0x0f / sub 2 reply: 12 byte header, 108 byte entries, 8 pad bytes.
+
+    A pack of a long list announces the ``total`` count; ``header=False`` is a continuation pack of
+    bare entries.
+    """
+    out = bytearray(struct.pack("<III", len(files) if total is None else total, 1, 1) if header else b"")
     for name, start, end, size in files:
         entry = bytearray(108)
         entry[: len(name)] = name.encode()
@@ -257,6 +261,9 @@ class FakeCamConfig:
     sd_dup: bool = False  # send every list frame twice with the same packet id
     sd_drop_first: bool = False  # lose the last fragment of the first list transmission
     sd_format_delay: float = 0.0  # seconds until a format wipes the card
+    sd_pack_entries: int = 0  # split the list into packs (datagrams) of this many entries; 0 = one datagram
+    sd_pack_raw: bool = False  # packs after the first carry bare entries without the 12 byte header
+    sd_only_first_pack: bool = False  # send only the first pack (a list that arrives partly)
     sd_list_no_data: bool = False  # answer a list request only with the empty acknowledgement
     sd_revert: bool = False  # accept SD / IR writes (and push the old values) without applying them
     sd_no_ack: bool = False  # never answer an SD or IR write
@@ -626,9 +633,16 @@ class FakeCam:
         elif rec.sub == 2:
             self._send_control(proto, 0x0F, 2, b"", RECORD_CONTROL_RESPONSE)
             if self.sd_size > 0 and not self.cfg.sd_list_no_data:
-                body = sd_list_payload(self.sd_files)
-                datagram = struct.pack("<5I", 2, 0x0F, 2, len(body), 0) + body
-                self._tasks.append(asyncio.get_running_loop().create_task(self._send_list(proto, datagram)))
+                files, step = self.sd_files, self.cfg.sd_pack_entries or max(len(self.sd_files), 1)
+                datagrams = []
+                for i in range(0, max(len(files), 1), step):
+                    body = sd_list_payload(
+                        files[i : i + step], total=len(files), header=i == 0 or not self.cfg.sd_pack_raw
+                    )
+                    datagrams.append(struct.pack("<5I", 2, 0x0F, 2, len(body), 0) + body)
+                if self.cfg.sd_only_first_pack:
+                    datagrams = datagrams[:1]
+                self._tasks.append(asyncio.get_running_loop().create_task(self._send_list(proto, datagrams)))
         elif rec.sub == 4 and not rec.payload:
             self.format_count += 1
             if self.sd_size > 0:
@@ -639,26 +653,29 @@ class FakeCam:
         await asyncio.sleep(self.cfg.sd_format_delay)
         self.sd_free, self.sd_files = self.sd_size, []
 
-    async def _send_list(self, proto, datagram: bytes) -> None:
-        """Send the list in reliable frames, repeated with a new packet id until one frame is acknowledged."""
+    async def _send_list(self, proto, datagrams: list[bytes]) -> None:
+        """Send the packs in reliable frames, repeated with new packet ids until all were acknowledged."""
         frag = self.cfg.sd_fragment
         for rnd in range(8):
-            self._pktid += 1
-            pktid = self._pktid
-            frames = [
-                reliable_frame(pktid, datagram, off, min(off + frag, len(datagram)))
-                for off in range(0, len(datagram), frag)
-            ]
-            if self.cfg.sd_drop_first and rnd == 0 and len(frames) > 1:
-                frames = frames[:-1]  # a lost last fragment: the client has to wait for the re-send
-            else:
-                self.list_ids.add(pktid & 0xFFFF)
-            for frame in frames:
-                for _ in range(2 if self.cfg.sd_dup else 1):
-                    if self.client is not None:
-                        proto.transport.sendto(frame, self.client)
+            round_ids: list[int] = []
+            for datagram in datagrams:
+                self._pktid += 1
+                pktid = self._pktid
+                frames = [
+                    reliable_frame(pktid, datagram, off, min(off + frag, len(datagram)))
+                    for off in range(0, len(datagram), frag)
+                ]
+                if self.cfg.sd_drop_first and rnd == 0 and len(frames) > 1:
+                    frames = frames[:-1]  # a lost last fragment: the client has to wait for the re-send
+                else:
+                    self.list_ids.add(pktid & 0xFFFF)
+                    round_ids.append(pktid & 0xFFFF)
+                for frame in frames:
+                    for _ in range(2 if self.cfg.sd_dup else 1):
+                        if self.client is not None:
+                            proto.transport.sendto(frame, self.client)
             await asyncio.sleep(0.15)
-            if pktid & 0xFFFF in self.acked_ids and pktid & 0xFFFF in self.list_ids:
+            if len(round_ids) == len(datagrams) and all(i in self.acked_ids for i in round_ids):
                 return
 
     def _on_ir_write(self, proto, rec) -> None:

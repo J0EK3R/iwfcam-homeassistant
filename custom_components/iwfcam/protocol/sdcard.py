@@ -286,6 +286,31 @@ def parse_sd_files(payload: bytes) -> tuple[list[SdFile], int]:
     return files, declared
 
 
+def merge_sd_files(payloads: list[bytes]) -> tuple[list[SdFile], int]:
+    """Combine the payloads of all list datagrams received for one request.
+
+    A long list arrives in several packs (and each pack is re-sent until it is acknowledged), so one
+    datagram may hold only part of the recordings. The announced count is the one of the first payload
+    that starts with a plausible count; a payload that starts with that count carries the 12 byte
+    header, any other payload is a continuation of bare entries. Entries are de-duplicated by name and
+    sorted by start time. The list is complete when ``len(files) >= declared``.
+    """
+    declared = None
+    for payload in payloads:
+        if len(payload) >= _FILE_HEADER_LEN and struct.unpack_from("<I", payload, 0)[0] <= MAX_SD_FILES:
+            declared = struct.unpack_from("<I", payload, 0)[0]
+            break
+    if declared is None:
+        raise ShortPacketError("no recordings list header in the received packs")
+    seen: dict[str, SdFile] = {}
+    for payload in payloads:
+        has_header = len(payload) >= _FILE_HEADER_LEN and struct.unpack_from("<I", payload, 0)[0] == declared
+        body = payload if has_header else bytes(_FILE_HEADER_LEN) + payload  # bare entries get a header
+        for entry in parse_sd_files(body)[0]:
+            seen.setdefault(entry.name, entry)
+    return sorted(seen.values(), key=lambda f: (f.start, f.name)), declared
+
+
 # -------------------------------------------------------- control over reliable frames
 
 # A type 3 record whose u32 at 0x0c is this value carries a control datagram (not video / audio).

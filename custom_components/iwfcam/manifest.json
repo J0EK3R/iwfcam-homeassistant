@@ -11,5 +11,5 @@
   "issue_tracker": "https://github.com/J0EK3R/iwfcam-homeassistant/issues",
   "loggers": ["custom_components.iwfcam"],
   "requirements": [],
-  "version": "0.17.0"
+  "version": "0.17.1"
 }

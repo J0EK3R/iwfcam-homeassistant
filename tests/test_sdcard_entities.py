@@ -413,3 +413,14 @@ async def test_lost_list_leaves_the_recordings_sensor_unavailable_and_setup_is_n
             await hass.config_entries.async_unload(entry.entry_id)
     finally:
         await fake.stop()
+
+
+async def test_recordings_sensor_shows_every_announced_entry(hass: HomeAssistant) -> None:
+    files = [
+        (f"2026-12-09_08-{i:02d}-{i:02d}.avi", 1796804414 + 181 * i, 1796804414 + 181 * i + 180, 1000 + i)
+        for i in range(21)
+    ]
+    async with _camera(hass, sd_files=files, sd_pack_entries=9):
+        recordings = _state(hass, "sensor", "recordings")
+        assert recordings.state == "21"  # the announced count, not the first pack
+        assert len(recordings.attributes["recordings"]) == 20 and recordings.attributes["truncated"] is True

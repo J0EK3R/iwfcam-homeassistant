@@ -271,3 +271,33 @@ async def test_lost_list_on_a_card_with_data_is_an_error_not_zero(make_cam) -> N
 async def test_empty_card_without_list_is_an_empty_list(make_cam) -> None:
     fake = await make_cam(sd_list_no_data=True, sd_free=30434)  # nothing used: the empty list is genuine
     assert await _client(fake).async_list_sd_files(wait=0.8) == []
+
+
+def _files(n: int) -> list[tuple[str, int, int, int]]:
+    return [
+        (f"2026-12-09_08-{i:02d}-{i:02d}.avi", 1796804414 + 181 * i, 1796804414 + 181 * i + 180, 1000 + i)
+        for i in range(n)
+    ]
+
+
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        {"sd_pack_entries": 9},
+        {"sd_pack_entries": 9, "sd_pack_raw": True},
+        {"sd_pack_entries": 9, "sd_fragment": 300, "sd_dup": True},
+        {"sd_pack_entries": 9, "sd_drop_first": True},
+        {"sd_fragment": 400},
+    ],
+    ids=["packs", "bare packs", "small fragments dup", "lost fragment", "one datagram"],
+)
+async def test_list_of_many_entries_is_complete(make_cam, cfg: dict) -> None:
+    fake = await make_cam(sd_files=_files(21), **cfg)
+    files = await _client(fake).async_list_sd_files(wait=5)
+    assert len(files) == 21 and files[0].name == _files(21)[0][0] and files[-1].name == _files(21)[-1][0]
+
+
+async def test_partial_list_is_an_error_not_a_short_list(make_cam) -> None:
+    fake = await make_cam(sd_files=_files(21), sd_pack_entries=9, sd_only_first_pack=True)
+    with pytest.raises(SdListError, match="only 9 of 21"):
+        await _client(fake).async_list_sd_files(wait=1.2)

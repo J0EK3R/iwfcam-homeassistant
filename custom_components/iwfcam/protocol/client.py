@@ -114,10 +114,10 @@ from .sdcard import (
     ir_with_schedule,
     is_guarded_command,
     is_reliable_control,
+    merge_sd_files,
     parse_control_datagram,
     parse_ir_schedule,
     parse_sd_config,
-    parse_sd_files,
     reliable_ack_id,
     with_changes,
 )
@@ -188,6 +188,7 @@ PASSWORD_RESEND_GAP = 0.1  # the password change record is sent twice, this far 
 # Timing of the SD card operations (seconds).
 LIST_WAIT = 8.0  # how long the recordings list is awaited
 LIST_RESEND = 0.5  # the list request is repeated this often until the reply is complete
+LIST_POLL = 0.1  # how often the received packs of the list are looked at
 SD_READ_WAIT = 3.0  # how long an explicit read of the SD record is awaited
 SD_VERIFY_WAIT = 1.5  # how long the camera's re-sent record is awaited after a write
 SD_SETTLE = 0.3  # pause before the second read-back
@@ -1081,21 +1082,25 @@ class IWFCamClient:
         async with self._sd_session() as (session, collected):
             request = build_guarded(session.id, CLASS_SD, SUB_SD_LIST)
             deadline = time.monotonic() + wait
+            next_send = 0.0
+            partial: tuple[int, int] | None = None  # (entries, announced) of the best merge so far
             while True:
-                session.send(request)
-                step = min(LIST_RESEND, max(deadline - time.monotonic(), 0.0))
-                reply = None
-
-                def got() -> bool:
-                    nonlocal reply
-                    reply = self._payload_record(collected, CLASS_SD, SUB_SD_LIST)
-                    return reply is not None
-
-                if await self._wait_until(got, step):
-                    files, _declared = parse_sd_files(reply.payload)
-                    return files
+                if time.monotonic() >= next_send:
+                    session.send(request)
+                    next_send = time.monotonic() + LIST_RESEND
+                await asyncio.sleep(min(LIST_POLL, max(deadline - time.monotonic(), 0.0)))
+                # Look at everything that arrived: a long list comes in several packs, so the list is
+                # complete only when all announced entries are there.
+                payloads = [r.payload for r in collected if (r.cls, r.sub) == (CLASS_SD, SUB_SD_LIST) and r.payload]
+                if payloads:
+                    files, declared = merge_sd_files(payloads)
+                    partial = (len(files), declared)
+                    if len(files) >= declared:
+                        return files
                 if time.monotonic() >= deadline:
                     break
+            if partial is not None:
+                raise SdListError(f"recordings list incomplete: only {partial[0]} of {partial[1]} entries arrived")
             if any((r.cls, r.sub) == (CLASS_SD, SUB_SD_LIST) for r in collected):
                 # Only the empty acknowledgement arrived. That is an empty list only when the card
                 # shows no used space; otherwise a lost list would look like "0 recordings".

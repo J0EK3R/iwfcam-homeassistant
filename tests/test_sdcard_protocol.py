@@ -28,6 +28,7 @@ from custom_components.iwfcam.protocol.sdcard import (
     ir_with_schedule,
     is_guarded_command,
     is_reliable_control,
+    merge_sd_files,
     parse_control_datagram,
     parse_ir_schedule,
     parse_sd_config,
@@ -48,6 +49,9 @@ from .sd_vectors import (
     LIST_FRAME_A,
     LIST_FRAME_B,
     LIST_FRAME_SINGLE,
+    LIST_PACK_1,
+    LIST_PACK_2,
+    LIST_PACK_3,
 )
 
 ON, OFF = 19 * 60 + 15, 5 * 60 + 15  # the documented sample window 19:15 - 05:15
@@ -304,3 +308,15 @@ def test_decode_status_record_sd_and_schedule() -> None:
     assert (schedule.ir_mode, schedule.ir_words) == (2, (0x001FFFFF, 0, 0xFFFFE000))
     short = decode_status_record(0x13, 1, bytes(0x10))  # an old short record has no schedule
     assert short.ir_mode is None and short.ir_words is None
+
+
+def test_merge_sd_files_packs() -> None:
+    packs = [LIST_PACK_1, LIST_PACK_2, LIST_PACK_3]  # header + 9, bare 9, header + 3 + pad
+    for order in (packs, packs[::-1], [LIST_PACK_2, LIST_PACK_1, LIST_PACK_3], packs + packs[::-1]):
+        files, declared = merge_sd_files(order)
+        assert declared == 21 and len(files) == 21
+        assert [f.start for f in files] == sorted(f.start for f in files)
+    files, declared = merge_sd_files([LIST_PACK_1, LIST_PACK_3])  # the middle pack is missing
+    assert (declared, len(files)) == (21, 12)
+    with pytest.raises(ShortPacketError):
+        merge_sd_files([LIST_PACK_2[:50]])

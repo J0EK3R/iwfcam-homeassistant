@@ -46,6 +46,11 @@ the status poll is not delayed by it.
 
 ## Recordings list and format result
 
+A long list arrives in several packs. The integration keeps collecting until every entry announced in the list header
+is there (packs are merged by recording name), so the `Recordings` count equals the announced count. If the camera
+delivers only part of the list within the time limit, the read fails (the sensor becomes unavailable) instead of
+showing a short list.
+
 A list that only gets the camera's empty acknowledgement is an empty list when the card shows no used space. On a card
 with used space the missing list is an error: the `Recordings` sensor becomes unavailable instead of showing 0 (a clip
 that is being written already counts as used space).
