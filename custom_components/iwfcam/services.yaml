@@ -44,26 +44,3 @@ list_recordings:
       selector:
         config_entry:
           integration: iwfcam
-
-set_ir_schedule:
-  fields:
-    config_entry_id:
-      required: true
-      selector:
-        config_entry:
-          integration: iwfcam
-    enabled:
-      required: true
-      default: true
-      selector:
-        boolean:
-    on_time:
-      required: false
-      example: "19:15:00"
-      selector:
-        time:
-    off_time:
-      required: false
-      example: "05:15:00"
-      selector:
-        time:

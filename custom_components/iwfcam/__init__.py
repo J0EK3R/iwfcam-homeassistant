@@ -8,15 +8,14 @@ The integration reads freely and writes only the allow-listed settings commands
 (night vision, status LED, flip, mirror, brightness, contrast). The raw command
 service stays available; the "request sleep" command (class 0x22 / sub 5), the credential
 command class 0x12 (password change) and the commands that change the SD card or the
-night-vision schedule (class 0x0f subs 1 / 3 / 4 / 6 / 8, class 0x13 / sub 2) are refused there.
+night-vision schedule (every class 0x0f sub except the reads 0 and 2, class 0x13 / sub 2) are refused there.
 The password is changed only through the options flow (a service call would expose it on the
-event bus); the SD card and schedule writes have their own guarded entities and services.
+event bus); the SD card and schedule writes have their own guarded entities.
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import time as dt_time
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntryState
@@ -30,9 +29,6 @@ from homeassistant.helpers.typing import ConfigType
 from .const import (
     ATTR_CLASS,
     ATTR_CONFIG_ENTRY_ID,
-    ATTR_ENABLED,
-    ATTR_OFF_TIME,
-    ATTR_ON_TIME,
     ATTR_PAYLOAD,
     ATTR_SUB,
     ATTR_WAIT,
@@ -47,7 +43,6 @@ from .const import (
     DOMAIN,
     SERVICE_LIST_RECORDINGS,
     SERVICE_SEND_RAW_COMMAND,
-    SERVICE_SET_IR_SCHEDULE,
 )
 from .coordinator import (
     DEVICE_INFO_TIMEOUT,
@@ -59,10 +54,8 @@ from .coordinator import (
     async_register_device,
     sleep_issue_id,
 )
-from .entity import async_apply_ir_change
 from .firmware import IWFCamFirmwareCoordinator, remove_restore_image
 from .protocol import (
-    IrChange,
     IWFCamClient,
     LoginError,
     is_blocked_command,
@@ -92,6 +85,7 @@ PLATFORMS: list[Platform] = [
     Platform.SELECT,
     Platform.SENSOR,
     Platform.SWITCH,
+    Platform.TIME,
     Platform.UPDATE,
 ]
 
@@ -112,14 +106,6 @@ SEND_RAW_SCHEMA = vol.Schema(
 
 # Schemas of the SD card and schedule services.
 LIST_RECORDINGS_SCHEMA = vol.Schema({vol.Required(ATTR_CONFIG_ENTRY_ID): cv.string})
-SET_IR_SCHEDULE_SCHEMA = vol.Schema(
-    {
-        vol.Required(ATTR_CONFIG_ENTRY_ID): cv.string,
-        vol.Required(ATTR_ENABLED): cv.boolean,
-        vol.Optional(ATTR_ON_TIME): cv.time,
-        vol.Optional(ATTR_OFF_TIME): cv.time,
-    }
-)
 
 
 def _loaded_entry(hass: HomeAssistant, entry_id: str) -> IWFCamConfigEntry:
@@ -128,12 +114,6 @@ def _loaded_entry(hass: HomeAssistant, entry_id: str) -> IWFCamConfigEntry:
     if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="entry_not_loaded")
     return entry
-
-
-def _quarter_hour(value: dt_time) -> int:
-    """Minutes of the day of ``value`` rounded to the nearest 15 minutes (24:00 wraps to 00:00)."""
-    minutes = value.hour * 60 + value.minute + (value.second >= 30)
-    return (round(minutes / 15) * 15) % (24 * 60)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -162,20 +142,6 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 for f in data.files
             ],
         }
-
-    async def async_set_ir_schedule(call: ServiceCall) -> None:
-        """Set (or clear) the night-vision schedule: read-modify-write with read-back."""
-        entry = _loaded_entry(hass, call.data[ATTR_CONFIG_ENTRY_ID])
-        if call.data[ATTR_ENABLED]:
-            if ATTR_ON_TIME not in call.data or ATTR_OFF_TIME not in call.data:
-                raise ServiceValidationError(translation_domain=DOMAIN, translation_key="ir_times_missing")
-            on_min, off_min = _quarter_hour(call.data[ATTR_ON_TIME]), _quarter_hour(call.data[ATTR_OFF_TIME])
-            if on_min == off_min:
-                raise ServiceValidationError(translation_domain=DOMAIN, translation_key="ir_times_equal")
-            change = IrChange(on_min=on_min, off_min=off_min)
-        else:
-            change = IrChange(disable=True)
-        await async_apply_ir_change(entry.runtime_data.client, change)
 
     async def async_send_raw(call: ServiceCall) -> ServiceResponse:
         """Send a control command and return what the camera answered."""
@@ -235,7 +201,6 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         schema=LIST_RECORDINGS_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )
-    hass.services.async_register(DOMAIN, SERVICE_SET_IR_SCHEDULE, async_set_ir_schedule, schema=SET_IR_SCHEDULE_SCHEMA)
     return True
 
 

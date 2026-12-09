@@ -47,10 +47,11 @@ def test_german_and_english_have_the_same_keys() -> None:
 # Entities, exceptions and services of the SD card / night-vision feature that must be translated.
 _SD_ENTITIES = {
     "button": ["format_sd_card", "refresh_recordings"],
-    "sensor": ["sd_total", "sd_free", "sd_used_percent", "sd_resolution", "recordings", "ir_schedule"],
+    "sensor": ["sd_total", "sd_free", "sd_used_percent", "sd_resolution", "recordings"],
     "binary_sensor": ["sd_card_present", "recording"],
     "select": ["record_mode"],
-    "switch": ["record_audio", "record_loop", "sd_format_armed"],
+    "switch": ["record_audio", "record_loop", "sd_format_armed", "ir_schedule"],
+    "time": ["ir_schedule_start", "ir_schedule_end"],
     "number": ["record_clip_minutes"],
 }
 _SD_EXCEPTIONS = [
@@ -60,7 +61,6 @@ _SD_EXCEPTIONS = [
     "sd_format_not_verified",
     "sd_list_failed",
     "guarded_command",
-    "ir_times_missing",
     "ir_times_equal",
 ]
 
@@ -74,10 +74,8 @@ def test_sd_card_strings_are_complete(path: Path) -> None:
     assert set(data["entity"]["select"]["record_mode"]["state"]) == {"off", "event", "schedule"}
     for key in _SD_EXCEPTIONS:
         assert data["exceptions"][key]["message"], key
-    for service, fields in {
-        "list_recordings": ["config_entry_id"],
-        "set_ir_schedule": ["config_entry_id", "enabled", "on_time", "off_time"],
-    }.items():
+    assert "set_ir_schedule" not in data["services"] and "ir_schedule" not in data["entity"]["sensor"]
+    for service, fields in {"list_recordings": ["config_entry_id"]}.items():
         assert data["services"][service]["name"] and data["services"][service]["description"]
         assert all(data["services"][service]["fields"][f]["description"] for f in fields)
 
@@ -88,12 +86,14 @@ def test_sd_card_strings_are_complete(path: Path) -> None:
 )
 def test_unverified_writes_say_so(path: str, notice: str) -> None:
     data = json.loads((_DIR / "translations" / path).read_text(encoding="utf-8"))
-    assert notice in data["services"]["set_ir_schedule"]["description"]
     writes = (
         ("select", "record_mode"),
         ("switch", "record_audio"),
         ("switch", "record_loop"),
         ("number", "record_clip_minutes"),
+        ("switch", "ir_schedule"),
+        ("time", "ir_schedule_start"),
+        ("time", "ir_schedule_end"),
     )
     for platform, key in writes:
         assert notice in data["entity"][platform][key]["state_attributes"]["verification"]["state"]["unverified"]

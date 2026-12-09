@@ -13,7 +13,7 @@ changes the recording settings, formats the card on explicit request and reads a
 | Format | Observed on a real camera (the card reported all space free after about 2 s). **Destructive.** |
 | Night-vision schedule (read) | Observed on real cameras. |
 | **Change** record mode, audio, loop, clip length | **Derived from static analysis, not verified on hardware.** |
-| **Change** the night-vision schedule (`set_ir_schedule`) | **Derived from static analysis, not verified on hardware.** |
+| **Change** the night-vision schedule (switch and the two time entities) | **Derived from static analysis, not verified on hardware.** |
 
 The two unverified writes are enabled by default. They are always a read-modify-write: the current record is read
 from the camera, only the addressed fields are replaced, every other byte is sent back unchanged, and the result is
@@ -29,7 +29,8 @@ unverified` (translated), and the service description says the same.
 | `sensor` SD card used | Percent, derived from capacity and free space. |
 | `sensor` Recording resolution | Read-only text such as `640x480`; the camera ignores resolution requests. |
 | `sensor` Recordings | State = number of recordings; attributes: the newest 20 (`name`, `start`, `end`, `duration_s`, `size_bytes`), `total_size_bytes`, `newest_start`, `oldest_start`, `truncated`. Refreshed every 15 minutes and by the refresh button. |
-| `sensor` Night vision schedule | State `19:15-05:15` or `off`; attributes `enabled`, `on_time`, `off_time`, `mode`, `windows`, `slot_words`. |
+| `switch` Night vision schedule | On = schedule active (mode 2), off = mode 0. Turning it off keeps the window; turning it on uses the window the camera holds, or writes 19:15-05:15 if there is none. **Unverified write.** |
+| `time` Night vision schedule start / end | ON and OFF time of the daily window, decoded from the camera's 96 slot mask. Setting one recomputes the mask from both times and writes it, keeping the mode. Times are rounded to the 15 minute grid; equal times are refused. If the camera holds no single window the entity shows the last time it saw, or unknown. **Unverified write.** |
 | `binary_sensor` SD card | On when the camera reports a capacity. |
 | `binary_sensor` Recording | On while a recording is in progress. |
 | `select` Recording mode | `off`, `event`, `schedule`. **Unverified write.** |
@@ -56,14 +57,10 @@ was already empty this holds at once, so it shows the card state, not that data 
 
 - `iwfcam.list_recordings` (`config_entry_id`): reads the list and returns **all** recordings (`count`,
   `total_size_bytes`, `recordings`: name, start, end, duration_s, size_bytes, newest first).
-- `iwfcam.set_ir_schedule` (`config_entry_id`, `enabled`, `on_time`, `off_time`): sets the daily window in which the IR
-  LEDs are on, or clears it with `enabled: false`. Times are rounded to 15 minutes; an on time later than the off time
-  means the window ends the next morning; equal times are rejected. **Derived from static analysis, not verified on
-  hardware.**
 
 There is deliberately no format service: service data would bypass the visible confirmation. The generic
 `iwfcam.send_raw_command` service refuses every class 0x0f sub command except the reads 0 and 2 (an allow-list) and class 0x13 sub 2, so the
-dedicated entities and services are the only way to change the card or the schedule.
+dedicated entities are the only way to change the card or the schedule.
 
 ## Format safety
 

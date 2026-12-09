@@ -1,4 +1,4 @@
-"""Sensors: battery, voltage, Wi-Fi signal, SD card, recordings, night-vision schedule and diagnostics."""
+"""Sensors: battery, voltage, Wi-Fi signal, SD card, recordings and diagnostics."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from .const import RECORDINGS_ATTRIBUTE_LIMIT
 from .coordinator import IWFCamConfigEntry, IWFCamCoordinator, IWFCamStatusCoordinator
 from .entity import IWFCamEntity, IWFCamFirmwareEntity, IWFCamRecordingsEntity, IWFCamStatusEntity
 from .firmware import FirmwareInfo, IWFCamFirmwareCoordinator
-from .protocol import CameraStatus, IrSchedule, IWFCamClient
+from .protocol import CameraStatus, IWFCamClient
 from .protocol.firmware import STOCK_MIDDLE_TOKEN, model_token
 from .recordings import IWFCamRecordingsCoordinator
 
@@ -230,7 +230,6 @@ async def async_setup_entry(
     async_add_entities(IWFCamSensor(coordinator, desc) for desc in SENSORS)
     status_coordinator = entry.runtime_data.status_coordinator
     async_add_entities(IWFCamStatusSensor(status_coordinator, desc) for desc in STATUS_SENSORS)
-    async_add_entities([IWFCamIrScheduleSensor(status_coordinator)])
     async_add_entities([IWFCamRecordingsSensor(entry.runtime_data.recordings)])
     firmware = entry.runtime_data.firmware
     async_add_entities(IWFCamFirmwareSensor(firmware, desc) for desc in FIRMWARE_SENSORS)
@@ -269,51 +268,6 @@ class IWFCamStatusSensor(IWFCamStatusEntity, SensorEntity):
     @property
     def native_value(self) -> int | float | str | None:
         return self._status_value()
-
-
-class IWFCamIrScheduleSensor(IWFCamStatusSensor):
-    """The night-vision schedule as text (``19:15-05:15`` or ``off``) with the details as attributes."""
-
-    def __init__(self, coordinator: IWFCamStatusCoordinator) -> None:
-        super().__init__(
-            coordinator,
-            IWFCamStatusSensorDescription(
-                key="ir_schedule", translation_key="ir_schedule", value_fn=lambda status: None
-            ),
-        )
-
-    def _schedule(self) -> IrSchedule | None:
-        """The schedule of the merged status; None while the record has not been read."""
-        status = self.coordinator.data
-        if status is None or status.ir_mode is None or status.ir_words is None:
-            return None
-        return IrSchedule(status.ir_mode, status.ir_words)
-
-    def _status_value(self) -> str | None:
-        schedule = self._schedule()
-        return None if schedule is None else schedule.text
-
-    @property
-    def extra_state_attributes(self) -> dict[str, object] | None:
-        """Mode, windows (clock times) and the three raw mask words."""
-        schedule = self._schedule()
-        if schedule is None:
-            return None
-        windows = schedule.windows
-        single = schedule.enabled and len(windows) == 1
-        return {
-            "enabled": schedule.enabled and bool(windows),
-            "on_time": _clock(windows[0].on_min) if single else None,
-            "off_time": _clock(windows[0].off_min) if single else None,
-            "mode": schedule.mode,
-            "windows": [{"on": _clock(w.on_min), "off": _clock(w.off_min)} for w in windows],
-            "slot_words": [f"0x{w:08x}" for w in schedule.words],
-        }
-
-
-def _clock(minutes: int) -> str:
-    """Minutes of the day as ``HH:MM``."""
-    return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
 class IWFCamRecordingsSensor(IWFCamRecordingsEntity, SensorEntity):

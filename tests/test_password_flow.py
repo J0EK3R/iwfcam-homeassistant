@@ -245,7 +245,6 @@ async def test_secret_hygiene(hass: HomeAssistant, fake: FakeCam, caplog: pytest
         assert set(hass.services.async_services_for_domain(DOMAIN)) == {
             "send_raw_command",
             "list_recordings",
-            "set_ir_schedule",
         }
         with pytest.raises(ServiceValidationError):
             await hass.services.async_call(

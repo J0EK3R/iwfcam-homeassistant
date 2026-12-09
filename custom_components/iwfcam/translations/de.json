@@ -218,9 +218,6 @@
       },
       "recordings": {
         "name": "Aufnahmen"
-      },
-      "ir_schedule": {
-        "name": "Nachtsicht-Zeitplan"
       }
     },
     "binary_sensor": {
@@ -274,6 +271,17 @@
       },
       "sd_format_armed": {
         "name": "SD-Karte formatieren erlauben"
+      },
+      "ir_schedule": {
+        "name": "Nachtsicht-Zeitplan",
+        "state_attributes": {
+          "verification": {
+            "name": "Verifizierung",
+            "state": {
+              "unverified": "Aus statischer Analyse abgeleitet, nicht auf Hardware verifiziert."
+            }
+          }
+        }
       }
     },
     "number": {
@@ -324,6 +332,30 @@
     "update": {
       "firmware": {
         "name": "Firmware"
+      }
+    },
+    "time": {
+      "ir_schedule_start": {
+        "name": "Nachtsicht-Zeitplan Start",
+        "state_attributes": {
+          "verification": {
+            "name": "Verifizierung",
+            "state": {
+              "unverified": "Aus statischer Analyse abgeleitet, nicht auf Hardware verifiziert."
+            }
+          }
+        }
+      },
+      "ir_schedule_end": {
+        "name": "Nachtsicht-Zeitplan Ende",
+        "state_attributes": {
+          "verification": {
+            "name": "Verifizierung",
+            "state": {
+              "unverified": "Aus statischer Analyse abgeleitet, nicht auf Hardware verifiziert."
+            }
+          }
+        }
       }
     }
   },
@@ -394,11 +426,8 @@
     "guarded_command": {
       "message": "Dieser Befehl ändert die SD-Karte oder den Nachtsicht-Zeitplan. Verwende stattdessen die dafür vorgesehenen Entitäten und Dienste."
     },
-    "ir_times_missing": {
-      "message": "Gib sowohl die Ein- als auch die Ausschaltzeit an, oder setze enabled auf false."
-    },
     "ir_times_equal": {
-      "message": "Ein- und Ausschaltzeit sind nach dem Runden auf 15 Minuten gleich."
+      "message": "Start- und Endzeit sind nach dem Runden auf 15 Minuten gleich."
     }
   },
   "issues": {
@@ -445,28 +474,6 @@
         "config_entry_id": {
           "name": "Kamera",
           "description": "Die Kamera, deren Aufnahmen gelesen werden."
-        }
-      }
-    },
-    "set_ir_schedule": {
-      "name": "Nachtsicht-Zeitplan setzen",
-      "description": "Setzt das tägliche Zeitfenster, in dem die IR-LEDs leuchten (oder löscht es). Aus statischer Analyse abgeleitet, nicht auf Hardware verifiziert. Der aktuelle Datensatz wird gelesen, nur der Zeitplan ersetzt und das Ergebnis zurückgelesen. Die Zeiten werden auf 15 Minuten gerundet; eine Einschaltzeit nach der Ausschaltzeit bedeutet, dass das Fenster am nächsten Morgen endet.",
-      "fields": {
-        "config_entry_id": {
-          "name": "Kamera",
-          "description": "Die Kamera, auf der der Zeitplan gesetzt wird."
-        },
-        "enabled": {
-          "name": "Aktiv",
-          "description": "Zeitplan einschalten (braucht beide Zeiten) oder löschen."
-        },
-        "on_time": {
-          "name": "Einschaltzeit",
-          "description": "Wann die IR-LEDs eingeschaltet werden."
-        },
-        "off_time": {
-          "name": "Ausschaltzeit",
-          "description": "Wann die IR-LEDs ausgeschaltet werden."
         }
       }
     }

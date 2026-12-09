@@ -22,6 +22,7 @@ from custom_components.iwfcam.protocol.sdcard import (
     SdNotAllowedError,
     SdValueError,
     build_guarded,
+    current_ir_window,
     decode_ir_windows,
     encode_ir_window,
     ir_with_schedule,
@@ -32,6 +33,7 @@ from custom_components.iwfcam.protocol.sdcard import (
     parse_sd_config,
     parse_sd_files,
     reliable_ack_id,
+    round_to_slot,
     with_changes,
 )
 from custom_components.iwfcam.protocol.status import CameraStatus, decode_status_record
@@ -225,10 +227,21 @@ def test_ir_with_schedule_touches_only_mode_and_words() -> None:
 
 def test_ir_change_target_and_matches() -> None:
     change = IrChange(on_min=ON, off_min=OFF)
-    assert change.target() == (2, (0x001FFFFF, 0, 0xFFFFE000)) and change.matches(parse_ir_schedule(IR_RECORD))
-    assert IrChange(disable=True).target() == (0, (0, 0, 0))
-    with pytest.raises(SdValueError):
-        IrChange(on_min=61, off_min=120).target()
+    current = parse_ir_schedule(IR_RECORD)  # mode 2 and the sample mask
+    assert change.target(current) == (2, (0x001FFFFF, 0, 0xFFFFE000)) and change.matches(current)
+    assert IrChange(mode=0).target(current) == (0, current.words)  # mode only: the mask stays
+    assert IrChange(on_min=60, off_min=120).target(current)[0] == 2  # window only: the mode stays
+    assert not IrChange(mode=0).matches(current)
+    for bad in (IrChange(on_min=61, off_min=120), IrChange(mode=1), IrChange(on_min=60)):
+        with pytest.raises(SdValueError):
+            bad.target(current)
+
+
+def test_round_to_slot_and_current_window() -> None:
+    assert [round_to_slot(m) for m in (0, 7, 8, 22, 23, 1432, 1439)] == [0, 0, 15, 15, 30, 1425, 0]
+    assert current_ir_window((0x001FFFFF, 0, 0xFFFFE000)).text == "19:15-05:15"
+    assert current_ir_window((0, 0, 0)) is None and current_ir_window((0xFFFFFFFF,) * 3) is None
+    assert current_ir_window((0x0000000F, 0x000000F0, 0)) is None
 
 
 # ---------------------------------------------------------------- the guarded gate

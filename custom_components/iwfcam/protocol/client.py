@@ -1217,9 +1217,10 @@ class IWFCamClient:
         compares the result with :meth:`IrChange.matches`. Derived from static analysis, not
         verified on real hardware.
         """
-        mode, words = change.target()  # validates the window before anything is sent
+        change.validate()  # before anything is sent
         async with self._write_lock, self._sd_session() as (session, collected):
             current = await self._read_ir_record(session, collected, SD_READ_WAIT)
+            mode, words = change.target(current)
             request = build_guarded(session.id, CLASS_IR, SUB_IR_SET, ir_with_schedule(current, mode, words))
             self._log_control("tx", parse_control(RECORD_CONTROL, request))
             mark = len(collected)

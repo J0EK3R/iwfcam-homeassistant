@@ -216,9 +216,11 @@ async def test_set_ir_schedule_roundtrip(make_cam) -> None:
     observed = await client.async_set_ir_schedule(change)
     assert change.matches(observed) and observed.text == "22:00-06:30"
     assert fake.ir_mode == 2 and fake.ir_words == observed.words
-    off = await client.async_set_ir_schedule(IrChange(disable=True))
-    assert off.mode == 0 and off.words == (0, 0, 0)
+    off = await client.async_set_ir_schedule(IrChange(mode=0))  # mode only: the window stays
+    assert off.mode == 0 and off.words == observed.words
     assert (await client.async_read_ir_schedule()).text == "off"
+    back = await client.async_set_ir_schedule(IrChange(mode=2))
+    assert back.mode == 2 and back.text == "22:00-06:30"
 
 
 async def test_set_ir_schedule_revert_and_invalid(make_cam) -> None:

@@ -72,6 +72,8 @@ IR_RECORD_LEN = 40
 _IR_OFF_MODE = 0x14
 _IR_OFF_WORDS = 0x18
 IR_MODE_ACTIVE = 2
+DEFAULT_IR_ON = 19 * 60 + 15  # window written when the camera holds none: 19:15 - 05:15
+DEFAULT_IR_OFF = 5 * 60 + 15
 IR_SLOTS = 96
 IR_SLOT_MINUTES = 15
 DAY_MINUTES = 24 * 60
@@ -492,22 +494,51 @@ def decode_ir_windows(words: tuple[int, int, int]) -> list[IrWindow]:
 
 @dataclass(slots=True, frozen=True)
 class IrChange:
-    """A schedule write: either ``disable`` or an ON window."""
+    """A schedule write: a new mode, a new ON window, or both.
 
-    disable: bool = False
-    on_min: int = 0
-    off_min: int = 0
+    ``mode`` None keeps the camera's current mode; ``on_min`` / ``off_min`` None keep its current
+    mask (both are given together). So switching the schedule on or off leaves the times untouched,
+    and setting a time leaves the mode as it is.
+    """
 
-    def target(self) -> tuple[int, tuple[int, int, int]]:
-        """The mode and mask the change asks for (disabling writes mode 0 and an empty mask)."""
-        if self.disable:
-            return 0, (0, 0, 0)
-        return IR_MODE_ACTIVE, encode_ir_window(self.on_min, self.off_min)
+    mode: int | None = None
+    on_min: int | None = None
+    off_min: int | None = None
+
+    def validate(self) -> None:
+        """Raise :class:`SdValueError` for an invalid mode or window (before anything is sent)."""
+        if self.mode is not None and self.mode not in (0, IR_MODE_ACTIVE):
+            raise SdValueError(f"schedule mode {self.mode} is not 0 or {IR_MODE_ACTIVE}")
+        if (self.on_min is None) != (self.off_min is None):
+            raise SdValueError("the on and the off time must be given together")
+        if self.on_min is not None:
+            encode_ir_window(self.on_min, self.off_min)
+
+    def target(self, current: IrSchedule) -> tuple[int, tuple[int, int, int]]:
+        """The mode and mask to write: the requested parts, the camera's current values for the rest."""
+        self.validate()
+        mode = current.mode if self.mode is None else self.mode
+        words = current.words if self.on_min is None else encode_ir_window(self.on_min, self.off_min)
+        return mode, words
 
     def matches(self, schedule: IrSchedule) -> bool:
-        """True when a read-back schedule is the requested one."""
-        mode, words = self.target()
-        return schedule.mode == mode and schedule.words == words
+        """True when a read-back schedule carries every requested part."""
+        if self.mode is not None and schedule.mode != self.mode:
+            return False
+        return self.on_min is None or schedule.words == encode_ir_window(self.on_min, self.off_min)
+
+
+def current_ir_window(words: tuple[int, int, int]) -> IrWindow | None:
+    """The single ON window of a mask, or None for an empty, full-day or multi-window mask."""
+    windows = decode_ir_windows(words)
+    if len(windows) == 1 and windows[0].on_min != windows[0].off_min:
+        return windows[0]
+    return None
+
+
+def round_to_slot(minutes: int) -> int:
+    """Minutes of the day rounded to the nearest 15 minute slot (24:00 wraps to 00:00)."""
+    return (round(minutes / IR_SLOT_MINUTES) * IR_SLOT_MINUTES) % DAY_MINUTES
 
 
 def ir_with_schedule(current: IrSchedule, mode: int, words: tuple[int, int, int]) -> bytes:

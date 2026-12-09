@@ -22,11 +22,13 @@ from .entity import (
     IWFCamFirmwareEntity,
     IWFCamRecordingsEntity,
     IWFCamStatusEntity,
+    async_apply_ir_change,
     async_apply_sd_change,
     async_apply_setting,
 )
 from .firmware import IWFCamFirmwareCoordinator
-from .protocol import SdMutation, SettingCommand
+from .protocol import IrChange, SdMutation, SettingCommand
+from .protocol.sdcard import DEFAULT_IR_OFF, DEFAULT_IR_ON, IR_MODE_ACTIVE
 from .protocol.settings import night_vision_command, status_led_command
 from .recordings import IWFCamRecordingsCoordinator
 
@@ -39,7 +41,9 @@ async def async_setup_entry(
     """Add the two switches of one camera."""
     coordinator = entry.runtime_data.status_coordinator
     async_add_entities([IWFCamNightVisionSwitch(coordinator), IWFCamStatusLedSwitch(coordinator)])
-    async_add_entities([IWFCamRecordAudioSwitch(coordinator), IWFCamRecordLoopSwitch(coordinator)])
+    async_add_entities(
+        [IWFCamRecordAudioSwitch(coordinator), IWFCamRecordLoopSwitch(coordinator), IWFCamIrScheduleSwitch(coordinator)]
+    )
     async_add_entities([IWFCamFirmwareArmSwitch(entry.runtime_data.firmware)])
     recordings = entry.runtime_data.recordings
     async_add_entities([IWFCamFormatArmSwitch(recordings)])
@@ -158,6 +162,46 @@ class IWFCamRecordLoopSwitch(IWFCamSdSettingSwitch):
 
     def __init__(self, coordinator: IWFCamStatusCoordinator) -> None:
         super().__init__(coordinator, "record_loop")
+
+
+class IWFCamIrScheduleSwitch(IWFCamStatusEntity, SwitchEntity):
+    """Night-vision schedule on / off (mode 2 / 0); the window itself is set with the two time entities.
+
+    Turning it off keeps the window, turning it on uses the window the camera holds. If the camera
+    holds no window yet, 19:15-05:15 is written with it. Written by read-modify-write with read-back;
+    derived from static analysis and not verified on real hardware (docs/sdcard.md).
+    """
+
+    _attr_translation_key = "ir_schedule"
+    _attr_icon = "mdi:weather-night"
+    _attr_entity_category = EntityCategory.CONFIG
+    # Shown in the attributes (translated): the write is not verified on real hardware yet.
+    _attr_extra_state_attributes = {"verification": "unverified"}
+
+    def __init__(self, coordinator: IWFCamStatusCoordinator) -> None:
+        super().__init__(coordinator, "ir_schedule")
+
+    def _status_value(self) -> int | None:
+        return getattr(self.coordinator.data, "ir_mode", None)
+
+    @property
+    def is_on(self) -> bool | None:
+        """True while the schedule is active (mode other than 0)."""
+        mode = self._status_value()
+        return None if mode is None else mode != 0
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Activate the schedule; an empty mask gets the default window with it."""
+        status = self.coordinator.data
+        if status is not None and status.ir_words == (0, 0, 0):
+            change = IrChange(mode=IR_MODE_ACTIVE, on_min=DEFAULT_IR_ON, off_min=DEFAULT_IR_OFF)
+        else:
+            change = IrChange(mode=IR_MODE_ACTIVE)
+        await async_apply_ir_change(self.coordinator.client, change)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Switch the schedule off (mode 0), the window is kept."""
+        await async_apply_ir_change(self.coordinator.client, IrChange(mode=0))
 
 
 class IWFCamFormatArmSwitch(IWFCamRecordingsEntity, SwitchEntity):

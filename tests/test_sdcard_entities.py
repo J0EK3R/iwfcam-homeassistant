@@ -17,6 +17,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, async_
 from custom_components.iwfcam.const import DOMAIN, FORMAT_ARM_SECONDS
 from custom_components.iwfcam.diagnostics import async_get_config_entry_diagnostics
 from custom_components.iwfcam.protocol import client as client_mod
+from custom_components.iwfcam.protocol.sdcard import encode_ir_window
 
 from .fakecam import SAMPLE_FILES, FakeCam, FakeCamConfig
 from .test_integration import _entry, _patched, _setup
@@ -107,11 +108,6 @@ async def test_sd_entities_with_a_card(hass: HomeAssistant) -> None:
         assert recordings.attributes["total_size_bytes"] == sum(f[3] for f in SAMPLE_FILES)
         assert recordings.attributes["truncated"] is False
 
-        ir = _state(hass, "sensor", "ir_schedule")
-        assert ir.state == "19:15-05:15"
-        attrs = ir.attributes
-        assert (attrs["on_time"], attrs["off_time"], attrs["enabled"]) == ("19:15", "05:15", True)
-        assert ir.attributes["slot_words"] == ["0x001fffff", "0x00000000", "0xffffe000"]
         assert not fake.forbidden
 
 
@@ -142,7 +138,7 @@ async def test_camera_without_sd_support(hass: HomeAssistant) -> None:
         assert _state(hass, "binary_sensor", "sd_card_present").state == "unavailable"
         assert _state(hass, "sensor", "recordings").state == "unavailable"
         assert _state(hass, "sensor", "battery").state == "100"  # the rest of the poll is unaffected
-        assert _state(hass, "sensor", "ir_schedule").state == "off"
+        assert _state(hass, "switch", "ir_schedule").state == "off"
         assert not [c for c in fake.sd_commands if c[1] == 2]  # the list was never requested
 
 
@@ -204,55 +200,82 @@ async def test_clip_length_out_of_range_is_refused_by_home_assistant(hass: HomeA
         assert [c for c in fake.sd_commands if c[1] == 1] == []
 
 
-# ------------------------------------------------------------------ IR service
+# ------------------------------------------------------------ night-vision schedule
 
 
-async def test_set_ir_schedule_service(hass: HomeAssistant) -> None:
-    async with _camera(hass, ir_mode=2, ir_words=SAMPLE_IR) as (fake, entry):
-        # 22:07 / 06:22 are rounded to the 15 minute grid: 22:00 / 06:15.
-        await hass.services.async_call(
-            DOMAIN,
-            "set_ir_schedule",
-            {"config_entry_id": entry.entry_id, "enabled": True, "on_time": "22:07:00", "off_time": "06:22:00"},
-            blocking=True,
-        )
-        await hass.async_block_till_done()
-        assert _state(hass, "sensor", "ir_schedule").state == "22:00-06:15"
+def _t(hass: HomeAssistant, key: str) -> str:
+    return _state(hass, "time", key).state
+
+
+async def _set_time(hass: HomeAssistant, key: str, value: str) -> None:
+    await _call(hass, "time", "set_value", key, time=value)
+
+
+async def test_ir_schedule_entities_show_the_camera_schedule(hass: HomeAssistant) -> None:
+    async with _camera(hass, ir_mode=2, ir_words=SAMPLE_IR):
+        assert _state(hass, "switch", "ir_schedule").state == "on"
+        assert _t(hass, "ir_schedule_start") == "19:15:00" and _t(hass, "ir_schedule_end") == "05:15:00"
+        for domain, key in (("switch", "ir_schedule"), ("time", "ir_schedule_start"), ("time", "ir_schedule_end")):
+            assert _state(hass, domain, key).attributes["verification"] == "unverified"
+
+
+async def test_setting_a_time_rewrites_the_mask_and_keeps_the_mode(hass: HomeAssistant) -> None:
+    async with _camera(hass, ir_mode=2, ir_words=SAMPLE_IR) as (fake, _entry_):
+        # 22:07 is rounded to the 15 minute grid: 22:00; the end stays 05:15.
+        await _set_time(hass, "ir_schedule_start", "22:07:00")
+        assert _t(hass, "ir_schedule_start") == "22:00:00" and _t(hass, "ir_schedule_end") == "05:15:00"
         assert fake.ir_mode == 2
-        await hass.services.async_call(
-            DOMAIN, "set_ir_schedule", {"config_entry_id": entry.entry_id, "enabled": False}, blocking=True
-        )
-        await hass.async_block_till_done()
-        assert _state(hass, "sensor", "ir_schedule").state == "off" and fake.ir_mode == 0
+        await _set_time(hass, "ir_schedule_end", "06:30:00")
+        assert (_t(hass, "ir_schedule_start"), _t(hass, "ir_schedule_end")) == ("22:00:00", "06:30:00")
+        assert fake.ir_words == encode_ir_window(22 * 60, 6 * 60 + 30)
 
 
-@pytest.mark.parametrize(
-    ("data", "key"),
-    [
-        ({"enabled": True, "on_time": "22:00:00"}, "ir_times_missing"),
-        ({"enabled": True, "on_time": "22:03:00", "off_time": "21:58:00"}, "ir_times_equal"),
-    ],
-)
-async def test_set_ir_schedule_validation(hass: HomeAssistant, data: dict, key: str) -> None:
+async def test_switch_keeps_the_window_and_times_survive_mode_off(hass: HomeAssistant) -> None:
+    async with _camera(hass, ir_mode=2, ir_words=SAMPLE_IR) as (fake, _entry_):
+        await _call(hass, "switch", "turn_off", "ir_schedule")
+        assert fake.ir_mode == 0 and fake.ir_words == SAMPLE_IR  # only the mode changed
+        assert _state(hass, "switch", "ir_schedule").state == "off"
+        assert _t(hass, "ir_schedule_start") == "19:15:00"
+        await _set_time(hass, "ir_schedule_end", "04:00:00")  # setting a time keeps the mode (off)
+        assert fake.ir_mode == 0
+        await _call(hass, "switch", "turn_on", "ir_schedule")
+        assert fake.ir_mode == 2 and fake.ir_words == encode_ir_window(19 * 60 + 15, 4 * 60)
+
+
+async def test_switch_on_without_a_window_writes_the_default(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (fake, _entry_):  # mode 0, empty mask
+        assert _state(hass, "switch", "ir_schedule").state == "off"
+        assert _t(hass, "ir_schedule_start") == "unknown"  # no window: not a made-up time
+        await _call(hass, "switch", "turn_on", "ir_schedule")
+        assert fake.ir_mode == 2 and fake.ir_words == SAMPLE_IR
+        assert _t(hass, "ir_schedule_end") == "05:15:00"
+
+
+async def test_time_entities_remember_the_last_window(hass: HomeAssistant, ) -> None:
     async with _camera(hass, ir_mode=2, ir_words=SAMPLE_IR) as (fake, entry):
+        fake.ir_words = (0, 0, 0)  # the camera clears the mask behind our back
+        await entry.runtime_data.status_coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert _t(hass, "ir_schedule_start") == "19:15:00"  # the last window seen
+        assert _t(hass, "ir_schedule_end") == "05:15:00"
+
+
+async def test_equal_times_after_rounding_are_refused(hass: HomeAssistant) -> None:
+    async with _camera(hass, ir_mode=2, ir_words=SAMPLE_IR) as (fake, _entry_):
         with pytest.raises(ServiceValidationError) as err:
-            await hass.services.async_call(
-                DOMAIN, "set_ir_schedule", {"config_entry_id": entry.entry_id, **data}, blocking=True
-            )
-        assert err.value.translation_key == key
+            await _set_time(hass, "ir_schedule_end", "19:20:00")  # rounds to 19:15 = the start
+        assert err.value.translation_key == "ir_times_equal"
         assert [c for c in fake.sd_commands if (c[0], c[1]) == (0x13, 2)] == []
 
 
-async def test_set_ir_schedule_not_confirmed(hass: HomeAssistant) -> None:
-    async with _camera(hass, sd_revert=True, ir_mode=2, ir_words=SAMPLE_IR) as (_fake, entry):
+async def test_ir_writes_not_confirmed_when_the_camera_reverts(hass: HomeAssistant) -> None:
+    async with _camera(hass, sd_revert=True, ir_mode=2, ir_words=SAMPLE_IR):
         with pytest.raises(HomeAssistantError) as err:
-            await hass.services.async_call(
-                DOMAIN,
-                "set_ir_schedule",
-                {"config_entry_id": entry.entry_id, "enabled": True, "on_time": "20:00:00", "off_time": "05:00:00"},
-                blocking=True,
-            )
+            await _set_time(hass, "ir_schedule_start", "20:00:00")
         assert err.value.translation_key == "setting_not_confirmed"
+        with pytest.raises(HomeAssistantError):
+            await _call(hass, "switch", "turn_off", "ir_schedule")
+        assert _state(hass, "switch", "ir_schedule").state == "on"
 
 
 # ------------------------------------------------------------------------ format
@@ -329,7 +352,6 @@ async def test_there_is_no_format_service(hass: HomeAssistant) -> None:
         assert set(hass.services.async_services_for_domain(DOMAIN)) == {
             "send_raw_command",
             "list_recordings",
-            "set_ir_schedule",
         }
 
 

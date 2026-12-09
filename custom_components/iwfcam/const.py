@@ -85,12 +85,8 @@ ATTR_SUB: Final = "sub_command"
 ATTR_PAYLOAD: Final = "payload"
 ATTR_WAIT: Final = "wait"
 
-# SD card and night-vision schedule services.
+# SD card services.
 SERVICE_LIST_RECORDINGS: Final = "list_recordings"
-SERVICE_SET_IR_SCHEDULE: Final = "set_ir_schedule"
-ATTR_ENABLED: Final = "enabled"
-ATTR_ON_TIME: Final = "on_time"
-ATTR_OFF_TIME: Final = "off_time"
 
 # Firmware update / restore (see firmware.py).
 UPDATE_URL: Final = "http://47.105.85.47:808"  # vendor update service (Host header = dotted IP)

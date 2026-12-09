@@ -218,9 +218,6 @@
       },
       "recordings": {
         "name": "Recordings"
-      },
-      "ir_schedule": {
-        "name": "Night vision schedule"
       }
     },
     "binary_sensor": {
@@ -274,6 +271,17 @@
       },
       "sd_format_armed": {
         "name": "Allow SD card format"
+      },
+      "ir_schedule": {
+        "name": "Night vision schedule",
+        "state_attributes": {
+          "verification": {
+            "name": "Verification",
+            "state": {
+              "unverified": "Derived from static analysis, not verified on hardware."
+            }
+          }
+        }
       }
     },
     "number": {
@@ -324,6 +332,30 @@
     "update": {
       "firmware": {
         "name": "Firmware"
+      }
+    },
+    "time": {
+      "ir_schedule_start": {
+        "name": "Night vision schedule start",
+        "state_attributes": {
+          "verification": {
+            "name": "Verification",
+            "state": {
+              "unverified": "Derived from static analysis, not verified on hardware."
+            }
+          }
+        }
+      },
+      "ir_schedule_end": {
+        "name": "Night vision schedule end",
+        "state_attributes": {
+          "verification": {
+            "name": "Verification",
+            "state": {
+              "unverified": "Derived from static analysis, not verified on hardware."
+            }
+          }
+        }
       }
     }
   },
@@ -394,11 +426,8 @@
     "guarded_command": {
       "message": "This command changes the SD card or the night vision schedule. Use the dedicated entities and services instead."
     },
-    "ir_times_missing": {
-      "message": "Give both the on and the off time, or set enabled to false."
-    },
     "ir_times_equal": {
-      "message": "The on and off time are the same after rounding to 15 minutes."
+      "message": "The start and end time are the same after rounding to 15 minutes."
     }
   },
   "issues": {
@@ -445,28 +474,6 @@
         "config_entry_id": {
           "name": "Camera",
           "description": "The camera to read the recordings from."
-        }
-      }
-    },
-    "set_ir_schedule": {
-      "name": "Set night vision schedule",
-      "description": "Sets the daily window in which the IR LEDs are on (or clears it). Derived from static analysis, not verified on hardware. The current record is read, only the schedule is replaced and the result is read back. Times are rounded to 15 minutes; an on time later than the off time means the window ends the next morning.",
-      "fields": {
-        "config_entry_id": {
-          "name": "Camera",
-          "description": "The camera to set the schedule on."
-        },
-        "enabled": {
-          "name": "Enabled",
-          "description": "Switch the schedule on (needs both times) or clear it."
-        },
-        "on_time": {
-          "name": "On time",
-          "description": "When the IR LEDs switch on."
-        },
-        "off_time": {
-          "name": "Off time",
-          "description": "When the IR LEDs switch off."
         }
       }
     }
