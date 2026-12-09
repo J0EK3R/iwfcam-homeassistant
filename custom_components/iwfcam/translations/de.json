@@ -66,7 +66,8 @@
           "external_username": "Benutzername",
           "external_password": "Neues Passwort",
           "external_secret_path": "Geheimer Pfad",
-          "external_regenerate": "Neues Passwort und neuen Pfad erzeugen"
+          "external_regenerate": "Neues Passwort und neuen Pfad erzeugen",
+          "recording_cache_mb": "Größe des Aufnahme-Caches"
         },
         "data_description": {
           "builtin_stream": "Stellt die Kamera dem go2rtc von Home Assistant bereit (WebRTC mit Ton, benötigt ffmpeg). Eine unten konfigurierte Stream-Quelle hat Vorrang.",
@@ -80,7 +81,8 @@
           "external_username": "1-32 Zeichen: Buchstaben, Ziffern, Punkt, Bindestrich, Unterstrich.",
           "external_password": "Leer lassen, um das erzeugte Passwort zu behalten. Eigene Passwörter brauchen mindestens 12 Zeichen.",
           "external_secret_path": "Hängt ein zufälliges Token an den Pfad. Ohne ist der Pfad /live.",
-          "external_regenerate": "Ersetzt Passwort und Pfad-Token; die Quellzeile in go2rtc muss dann angepasst werden."
+          "external_regenerate": "Ersetzt Passwort und Pfad-Token; die Quellzeile in go2rtc muss dann angepasst werden.",
+          "recording_cache_mb": "Speicherplatz für von der SD-Karte heruntergeladene Aufnahmen (Medienbrowser). Ist er voll, werden die am längsten nicht genutzten Aufnahmen gelöscht."
         },
         "description": "Streams dieser Kamera. Der externe Stream für ein go2rtc außerhalb von Home Assistant ist standardmäßig aus. Achtung: RTSP ist nicht verschlüsselt; nur in einem vertrauenswürdigen Netz verwenden. Aktuelle Quellzeile (geheim halten): {line}"
       },
@@ -428,6 +430,24 @@
     },
     "ir_times_equal": {
       "message": "Start- und Endzeit sind nach dem Runden auf 15 Minuten gleich."
+    },
+    "sd_busy": {
+      "message": "Es läuft eine Formatierung, die Aufnahme kann jetzt nicht heruntergeladen werden."
+    },
+    "sd_recording_unknown": {
+      "message": "Diese Aufnahme ist nicht auf der Karte (oder die Liste ist veraltet). Aktualisiere die Aufnahmen und versuche es erneut."
+    },
+    "sd_download_no_data": {
+      "message": "Die Kamera liefert die Aufnahme nicht. Versuche es später erneut."
+    },
+    "sd_download_incomplete": {
+      "message": "Der Download wurde abgebrochen, bevor die ganze Aufnahme angekommen war. Es wurde nichts gespeichert."
+    },
+    "sd_download_invalid": {
+      "message": "Die heruntergeladene Datei ist nicht die erwartete Aufnahme (falsche Größe oder kein AVI). Es wurde nichts gespeichert."
+    },
+    "sd_cache_full": {
+      "message": "Die Aufnahme ist größer als der Aufnahme-Cache. Erhöhe die Cache-Größe in den Optionen."
     }
   },
   "issues": {
@@ -474,6 +494,20 @@
         "config_entry_id": {
           "name": "Kamera",
           "description": "Die Kamera, deren Aufnahmen gelesen werden."
+        }
+      }
+    },
+    "download_recording": {
+      "name": "Aufnahme herunterladen",
+      "description": "Lädt eine Aufnahme von der SD-Karte in den Cache (nur lesend) und gibt Pfad und URL zurück. Die Datei ist Motion-JPEG in einem AVI-Container; ob ein Player sie abspielen kann, hängt vom Player ab.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Kamera",
+          "description": "Die Kamera, von der heruntergeladen wird."
+        },
+        "name": {
+          "name": "Aufnahmename",
+          "description": "Der Dateiname aus der Aufnahmeliste, zum Beispiel 2026-12-09_08-20-13.avi."
         }
       }
     }

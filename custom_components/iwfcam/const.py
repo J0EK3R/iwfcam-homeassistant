@@ -19,6 +19,7 @@ CONF_STREAM_SOURCE: Final = "stream_source"  # optional RTSP URL, e.g. go2rtc ou
 CONF_BUILTIN_STREAM: Final = "builtin_stream"  # offer the built-in source to HA's go2rtc (default on)
 CONF_IDLE_TIMEOUT: Final = "idle_timeout"  # seconds a session stays open without demand
 CONF_FIRMWARE_FILE: Final = "firmware_file"  # path of a local firmware image (source "file")
+CONF_RECORDING_CACHE_MB: Final = "recording_cache_mb"  # quota of the downloaded recordings
 CONF_FIRMWARE_UPLOAD: Final = "firmware_upload"  # options-flow field only: id of an uploaded image (never stored)
 
 # Stream for an external go2rtc (a second RTSP listener per camera; off by default).
@@ -85,8 +86,18 @@ ATTR_SUB: Final = "sub_command"
 ATTR_PAYLOAD: Final = "payload"
 ATTR_WAIT: Final = "wait"
 
+# Downloaded recordings (media source): cache folder below the HA config directory and its quota.
+RECORDINGS_DIR: Final = "iwfcam_recordings"
+DEFAULT_RECORDING_CACHE_MB: Final = 1024
+MIN_RECORDING_CACHE_MB: Final = 100
+MAX_RECORDING_CACHE_MB: Final = 20000
+RECORDING_MIME: Final = "video/x-msvideo"  # the recordings are AVI (Motion-JPEG)
+RECORDING_URL: Final = "/api/iwfcam/recording/{entry_id}/{name}"
+
 # SD card services.
 SERVICE_LIST_RECORDINGS: Final = "list_recordings"
+SERVICE_DOWNLOAD_RECORDING: Final = "download_recording"
+ATTR_NAME: Final = "name"
 
 # Firmware update / restore (see firmware.py).
 UPDATE_URL: Final = "http://47.105.85.47:808"  # vendor update service (Host header = dotted IP)

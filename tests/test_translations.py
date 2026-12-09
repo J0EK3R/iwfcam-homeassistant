@@ -62,6 +62,12 @@ _SD_EXCEPTIONS = [
     "sd_list_failed",
     "guarded_command",
     "ir_times_equal",
+    "sd_busy",
+    "sd_recording_unknown",
+    "sd_download_no_data",
+    "sd_download_incomplete",
+    "sd_download_invalid",
+    "sd_cache_full",
 ]
 
 
@@ -75,7 +81,10 @@ def test_sd_card_strings_are_complete(path: Path) -> None:
     for key in _SD_EXCEPTIONS:
         assert data["exceptions"][key]["message"], key
     assert "set_ir_schedule" not in data["services"] and "ir_schedule" not in data["entity"]["sensor"]
-    for service, fields in {"list_recordings": ["config_entry_id"]}.items():
+    for service, fields in {
+        "list_recordings": ["config_entry_id"],
+        "download_recording": ["config_entry_id", "name"],
+    }.items():
         assert data["services"][service]["name"] and data["services"][service]["description"]
         assert all(data["services"][service]["fields"][f]["description"] for f in fields)
 

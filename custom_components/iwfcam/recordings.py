@@ -157,7 +157,7 @@ class IWFCamRecordingsCoordinator(DataUpdateCoordinator[RecordingList]):
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_format_not_armed")
         attempted = False
         try:
-            if guard.lock.locked():
+            if guard.lock.locked() or self.client.transfer_active:  # a download must not be cut off
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_format_busy")
             if not (self.client.status.sd_total_mib or 0) > 0:
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_no_card")

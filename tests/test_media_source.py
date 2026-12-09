@@ -1,0 +1,249 @@
+"""Tests of the recordings media source, the download store, the HTTP view and the download service."""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import pytest
+from homeassistant.components.media_source import MediaSourceItem, Unresolvable
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.iwfcam.const import DOMAIN, RECORDINGS_DIR
+from custom_components.iwfcam.media_source import async_get_media_source
+from custom_components.iwfcam.protocol import client as client_mod
+
+from .fakecam import SAMPLE_FILES, FakeCam, FakeCamConfig, fake_file
+from .test_integration import _entry, _patched, _setup
+
+UID = "BH1-FAKE-0001"
+NAME, _START, _END, SIZE = SAMPLE_FILES[0]  # 2026-12-09_08-20-13.avi, 45311 bytes
+DAY = "2026-12-09"
+
+
+@pytest.fixture(autouse=True)
+def fast_timing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(client_mod, "CHUNK_WAIT", 0.1)
+    monkeypatch.setattr(client_mod, "SD_READ_WAIT", 0.6)
+    monkeypatch.setattr(client_mod, "LIST_WAIT", 1.5)
+
+
+@pytest.fixture(autouse=True)
+def clean_cache(hass: HomeAssistant) -> Iterator[None]:
+    """The cache lives below the (test) config directory: remove it after every test."""
+    yield
+    shutil.rmtree(Path(hass.config.path(RECORDINGS_DIR)), ignore_errors=True)
+
+
+@asynccontextmanager
+async def _camera(
+    hass: HomeAssistant, options: dict | None = None, **cfg
+) -> AsyncIterator[tuple[FakeCam, MockConfigEntry]]:
+    fake = FakeCam(FakeCamConfig(push_period=0.1, sd_enabled=True, **cfg))
+    await fake.start()
+    entry = _entry()
+    if options:
+        entry.add_to_hass(hass)
+        hass.config_entries.async_update_entry(entry, options=options)
+    try:
+        with _patched({UID: fake}):
+            await _setup(hass, entry)
+            yield fake, entry
+            await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()
+
+
+def _item(hass: HomeAssistant, identifier: str) -> MediaSourceItem:
+    return MediaSourceItem(hass, DOMAIN, identifier, None)
+
+
+# ----------------------------------------------------------------------- browsing
+
+
+async def test_browse_camera_day_recording(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (_fake, entry):
+        source = await async_get_media_source(hass)
+        root = await source.async_browse_media(_item(hass, ""))
+        assert [(c.identifier, c.title) for c in root.children] == [(entry.entry_id, entry.title)]
+        camera = await source.async_browse_media(_item(hass, entry.entry_id))
+        assert [(c.identifier, c.title) for c in camera.children] == [(f"{entry.entry_id}/{DAY}", f"{DAY} (6)")]
+        day = await source.async_browse_media(_item(hass, f"{entry.entry_id}/{DAY}"))
+        assert len(day.children) == 6
+        first = day.children[0]  # newest first
+        assert first.identifier == f"{entry.entry_id}/{DAY}/{SAMPLE_FILES[-1][0]}"
+        assert first.title == "08:35:19 (180 s, 45 kB)"  # camera local time, as listed
+        assert first.can_play and not first.can_expand and first.media_content_type == "video/x-msvideo"
+        assert first.thumbnail is None  # the camera does not implement thumbnails
+        with pytest.raises(Exception, match="Unknown day"):
+            await source.async_browse_media(_item(hass, f"{entry.entry_id}/2000-01-01"))
+
+
+async def test_there_is_no_thumbnail_image_entity(hass: HomeAssistant) -> None:
+    async with _camera(hass):
+        assert [e for e in er.async_get(hass).entities.values() if e.platform == DOMAIN and e.domain == "image"] == []
+
+
+# ------------------------------------------------------------- resolve and download
+
+
+async def test_resolve_downloads_into_the_cache_once(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (fake, entry):
+        source = await async_get_media_source(hass)
+        identifier = f"{entry.entry_id}/{DAY}/{NAME}"
+        play = await source.async_resolve_media(_item(hass, identifier))
+        assert play.url == f"/api/iwfcam/recording/{entry.entry_id}/{NAME}" and play.mime_type == "video/x-msvideo"
+        cached = Path(hass.config.path(RECORDINGS_DIR)) / entry.entry_id / NAME
+        assert cached.read_bytes() == fake_file(NAME, SIZE)
+        assert not cached.with_name(NAME + ".part").exists()
+        requests = len(fake.download_requests)
+        assert requests == 51
+        await source.async_resolve_media(_item(hass, identifier))  # a second resolve is served from the cache
+        assert len(fake.download_requests) == requests
+
+
+async def test_concurrent_resolves_share_one_download(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (fake, entry):
+        store = entry.runtime_data.recording_store
+        paths = await asyncio.gather(*(store.async_get(NAME) for _ in range(4)))
+        assert len(set(paths)) == 1 and len(fake.download_requests) == 51  # one download, not four
+
+
+async def test_resolve_errors_are_translated(hass: HomeAssistant) -> None:
+    async with _camera(hass, sd_download_no_data=True) as (fake, entry):
+        source = await async_get_media_source(hass)
+        with pytest.raises(Unresolvable, match="does not deliver"):
+            await source.async_resolve_media(_item(hass, f"{entry.entry_id}/{DAY}/{NAME}"))
+        folder = Path(hass.config.path(RECORDINGS_DIR)) / entry.entry_id
+        assert list(folder.glob("*")) == []  # a failed download leaves nothing, not even a .part
+        with pytest.raises(Unresolvable):
+            await source.async_resolve_media(_item(hass, f"{entry.entry_id}/{DAY}/2000-01-01_00-00-00.avi"))
+        with pytest.raises(Unresolvable):
+            await source.async_resolve_media(_item(hass, "nope"))
+        assert not entry.runtime_data.client.connected
+
+
+async def test_lost_chunk_is_an_incomplete_download(hass: HomeAssistant) -> None:
+    async with _camera(hass, sd_download_lose=896 * 5) as (_fake, entry):
+        with pytest.raises(HomeAssistantError) as err:
+            await entry.runtime_data.recording_store.async_get(NAME)
+        assert err.value.translation_key == "sd_download_incomplete"
+        assert list((Path(hass.config.path(RECORDINGS_DIR)) / entry.entry_id).glob("*")) == []
+
+
+async def test_wrong_file_is_refused(hass: HomeAssistant) -> None:
+    files = [(NAME, 1796804414, 1796804594, 5000)]
+    async with _camera(hass, sd_files=files) as (fake, entry):
+        original = fake_file
+        # The camera lists 5000 bytes but its content is no AVI (e.g. a damaged file).
+        import tests.fakecam as fc
+
+        fc.fake_file = lambda name, size: bytes(size)
+        try:
+            with pytest.raises(HomeAssistantError) as err:
+                await entry.runtime_data.recording_store.async_get(NAME)
+        finally:
+            fc.fake_file = original
+        assert err.value.translation_key == "sd_download_invalid"
+        assert list((Path(hass.config.path(RECORDINGS_DIR)) / entry.entry_id).glob("*")) == []
+
+
+async def test_cache_quota_evicts_the_least_recently_used(hass: HomeAssistant) -> None:
+    # 100 MB is the smallest quota the options allow; shrink it for the test.
+    async with _camera(hass) as (fake, entry):
+        store = entry.runtime_data.recording_store
+        store.cache.quota = 100_000  # fits two of the ~45 kB recordings
+        names = [f[0] for f in SAMPLE_FILES[:3]]
+        paths = [await store.async_get(n) for n in names]
+        assert not paths[0].exists() and paths[1].exists() and paths[2].exists()
+        store.cache.quota = 10_000  # smaller than any recording
+        with pytest.raises(HomeAssistantError) as err:
+            await store.async_get(SAMPLE_FILES[3][0])
+        assert err.value.translation_key == "sd_cache_full"
+
+
+async def test_download_is_refused_while_a_format_runs(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (fake, entry):
+        guard = entry.runtime_data.recordings.format_guard
+        async with guard.lock:
+            with pytest.raises(HomeAssistantError) as err:
+                await entry.runtime_data.recording_store.async_get(NAME)
+        assert err.value.translation_key == "sd_busy" and fake.download_requests == []
+
+
+async def test_format_is_refused_while_a_download_runs(hass: HomeAssistant) -> None:
+    async with _camera(hass, sd_download_drop_first=True) as (fake, entry):
+        client = entry.runtime_data.client
+        task = hass.async_create_task(entry.runtime_data.recording_store.async_get(NAME))
+        while not client.transfer_active:
+            await asyncio.sleep(0.01)
+        entry.runtime_data.recordings.format_guard.arm()
+        with pytest.raises(HomeAssistantError) as err:
+            await entry.runtime_data.recordings.async_format(entry.runtime_data.status_coordinator.async_refresh)
+        assert err.value.translation_key == "sd_format_busy" and fake.format_count == 0
+        await task
+
+
+# ---------------------------------------------------------- service, view, cleanup
+
+
+async def test_download_recording_service(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (fake, entry):
+        response = await hass.services.async_call(
+            DOMAIN, "download_recording", {"config_entry_id": entry.entry_id, "name": NAME},
+            blocking=True, return_response=True,
+        )
+        assert response["cached"] is True and response["size_bytes"] == SIZE and response["name"] == NAME
+        assert response["url"] == f"/api/iwfcam/recording/{entry.entry_id}/{NAME}"
+        assert Path(response["path"]).read_bytes() == fake_file(NAME, SIZE)
+        with pytest.raises(HomeAssistantError):
+            await hass.services.async_call(
+                DOMAIN, "download_recording", {"config_entry_id": entry.entry_id, "name": "../x.avi"},
+                blocking=True, return_response=True,
+            )
+
+
+async def test_view_serves_the_file_with_range_and_needs_auth(hass: HomeAssistant, hass_client, aiohttp_client) -> None:
+    async with _camera(hass) as (fake, entry):
+        client = await hass_client()
+        url = f"/api/iwfcam/recording/{entry.entry_id}/{NAME}"
+        response = await client.get(url)
+        assert response.status == 200 and response.headers["Content-Type"] == "video/x-msvideo"
+        assert await response.read() == fake_file(NAME, SIZE)
+        ranged = await client.get(url, headers={"Range": "bytes=100-199"})
+        assert ranged.status == 206 and await ranged.read() == fake_file(NAME, SIZE)[100:200]
+        assert ranged.headers["Content-Range"] == f"bytes 100-199/{SIZE}"
+        assert (await client.get(f"/api/iwfcam/recording/{entry.entry_id}/2000-01-01_00-00-00.avi")).status == 404
+        traversal = await client.get(f"/api/iwfcam/recording/{entry.entry_id}/..%2Fx.avi")
+        assert traversal.status in (400, 404)  # Home Assistant's own path check, or ours
+        assert (await client.get(f"/api/iwfcam/recording/nope/{NAME}")).status == 404
+        anonymous = await aiohttp_client(hass.http.app)
+        assert (await anonymous.get(url)).status == 401  # no login, no signed path
+
+
+async def test_view_reports_a_failed_download(hass: HomeAssistant, hass_client) -> None:
+    async with _camera(hass, sd_download_no_data=True) as (_fake, entry):
+        client = await hass_client()
+        assert (await client.get(f"/api/iwfcam/recording/{entry.entry_id}/{NAME}")).status == 503
+
+
+async def test_removing_the_camera_deletes_its_recordings(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (_fake, entry):
+        path = await entry.runtime_data.recording_store.async_get(NAME)
+        assert path.exists()
+    await hass.config_entries.async_remove(entry.entry_id)
+    await hass.async_block_till_done()
+    assert not path.exists() and not path.parent.exists()
+
+
+async def test_cache_size_option_sets_the_quota(hass: HomeAssistant) -> None:
+    async with _camera(hass, options={"recording_cache_mb": 250}) as (_fake, entry):
+        assert entry.runtime_data.recording_store.cache.quota == 250 * 1024 * 1024
+    async with _camera(hass) as (_fake, entry):
+        assert entry.runtime_data.recording_store.cache.quota == 1024 * 1024 * 1024

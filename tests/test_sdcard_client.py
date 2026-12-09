@@ -9,6 +9,8 @@ import pytest
 from custom_components.iwfcam.protocol import (
     IrChange,
     IWFCamClient,
+    SdDownloadNoData,
+    SdDownloadStalled,
     SdFormatNotVerified,
     SdListError,
     SdMutation,
@@ -17,9 +19,9 @@ from custom_components.iwfcam.protocol import (
     SettingNotAcknowledged,
 )
 from custom_components.iwfcam.protocol import client as client_mod
-from custom_components.iwfcam.protocol.sdcard import SdNotAllowedError
+from custom_components.iwfcam.protocol.sdcard import SdNotAllowedError, build_sd_download, parse_sd_chunk, verify_avi
 
-from .fakecam import FakeCam, FakeCamConfig
+from .fakecam import SAMPLE_FILES, FakeCam, FakeCamConfig, fake_file
 
 # Raw commands that must be refused: every class 0x0f sub except the reads 0 and 2, and 0x13 / 2.
 REFUSED_RAW = [(0x0F, sub) for sub in (1, 3, 4, 5, 6, 7, 8, 9)] + [(0x13, 2)]
@@ -59,6 +61,7 @@ def fast_timing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(client_mod, "SD_VERIFY_WAIT", 0.4)
     monkeypatch.setattr(client_mod, "SD_SETTLE", 0.05)
     monkeypatch.setattr(client_mod, "LIST_WAIT", 1.5)
+    monkeypatch.setattr(client_mod, "CHUNK_WAIT", 0.1)
 
 
 def _count(fake: FakeCam, cls: int, sub: int) -> int:
@@ -301,3 +304,75 @@ async def test_partial_list_is_an_error_not_a_short_list(make_cam) -> None:
     fake = await make_cam(sd_files=_files(21), sd_pack_entries=9, sd_only_first_pack=True)
     with pytest.raises(SdListError, match="only 9 of 21"):
         await _client(fake).async_list_sd_files(wait=1.2)
+
+
+# ------------------------------------------------------------------------ download
+
+
+async def _download(client, name: str, size: int, **kw) -> tuple[bytes, list[tuple[int, int]]]:
+    """Run a download into memory; returns the bytes and the progress calls."""
+    out = bytearray()
+    calls: list[tuple[int, int]] = []
+
+    async def write(data: bytes) -> None:
+        out.extend(data)
+
+    await client.async_download_sd_file(name, size, write, lambda done, total: calls.append((done, total)), **kw)
+    return bytes(out), calls
+
+
+async def test_download_whole_file_in_chunks_with_a_partial_last_chunk(make_cam) -> None:
+    fake = await make_cam()
+    name, _start, _end, size = SAMPLE_FILES[0]  # 45311 bytes: 50 x 896 + 511
+    client = _client(fake)
+    data, calls = await _download(client, name, size)
+    assert data == fake_file(name, size) and data[8:12] == b"AVI "
+    assert len(calls) == 51 and calls[-1] == (size, size)
+    assert [o for _n, o in fake.download_requests][:3] == [0, 896, 1792]  # offset += len
+    assert not client.connected and not client.transfer_active  # the session was released
+
+
+async def test_download_asks_again_for_a_lost_reply(make_cam) -> None:
+    fake = await make_cam(sd_download_drop_first=True)
+    name, _s, _e, size = SAMPLE_FILES[1]
+    data, _calls = await _download(_client(fake), name, size)
+    assert data == fake_file(name, size)
+    assert len(fake.download_requests) >= 2 * 51  # every chunk was requested twice
+
+
+async def test_download_fails_when_a_chunk_never_arrives(make_cam) -> None:
+    fake = await make_cam(sd_download_lose=896 * 3)
+    name, _s, _e, size = SAMPLE_FILES[0]
+    with pytest.raises(SdDownloadStalled):
+        await _download(_client(fake), name, size)
+
+
+async def test_download_fails_when_the_camera_delivers_nothing(make_cam) -> None:
+    fake = await make_cam(sd_download_no_data=True)
+    name, _s, _e, size = SAMPLE_FILES[0]
+    client = _client(fake)
+    with pytest.raises(SdDownloadNoData):
+        await _download(client, name, size)
+    assert not client.connected  # no session is left behind
+
+
+async def test_download_refuses_bad_names_and_sizes(make_cam) -> None:
+    fake = await make_cam()
+    client = _client(fake)
+    with pytest.raises(SdValueError):
+        await _download(client, "../x.avi", 100)
+    with pytest.raises(SdValueError):
+        await _download(client, SAMPLE_FILES[0][0], 0)
+    assert fake.download_requests == [] and fake.logins == 0
+
+
+def test_chunk_and_request_encoding() -> None:
+    request = build_sd_download(1, "a.avi", 896)
+    payload = request[0x1C:]
+    assert len(payload) == 104 and payload[:5] == b"a.avi" and payload[0x64:] == (896).to_bytes(4, "little")
+    chunk = b"a.avi".ljust(0x64, b"\0") + (0).to_bytes(4, "little") + (3).to_bytes(4, "little") + b"RIFxx"
+    assert parse_sd_chunk(chunk, "a.avi") == (0, b"RIF")  # trailing bytes beyond len are ignored
+    assert parse_sd_chunk(chunk, "b.avi") is None  # another recording
+    assert parse_sd_chunk(chunk[:0x6B], "a.avi") is None  # shorter than the header
+    assert parse_sd_chunk(chunk[:0x6C] + b"", "a.avi") is None  # len says 3, no data
+    assert verify_avi(fake_file("a.avi", 100)) and not verify_avi(b"RIFF....WAVE")

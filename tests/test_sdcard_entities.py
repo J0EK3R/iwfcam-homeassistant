@@ -352,6 +352,7 @@ async def test_there_is_no_format_service(hass: HomeAssistant) -> None:
         assert set(hass.services.async_services_for_domain(DOMAIN)) == {
             "send_raw_command",
             "list_recordings",
+            "download_recording",
         }
 
 

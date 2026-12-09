@@ -16,6 +16,7 @@ event bus); the SD card and schedule writes have their own guarded entities.
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntryState
@@ -29,6 +30,7 @@ from homeassistant.helpers.typing import ConfigType
 from .const import (
     ATTR_CLASS,
     ATTR_CONFIG_ENTRY_ID,
+    ATTR_NAME,
     ATTR_PAYLOAD,
     ATTR_SUB,
     ATTR_WAIT,
@@ -36,11 +38,16 @@ from .const import (
     CONF_FIRMWARE,
     CONF_IDLE_TIMEOUT,
     CONF_MAC,
+    CONF_RECORDING_CACHE_MB,
     CONF_STREAM_TOKEN,
     CONF_UID,
     DEFAULT_BUILTIN_STREAM,
     DEFAULT_IDLE_TIMEOUT,
+    DEFAULT_RECORDING_CACHE_MB,
     DOMAIN,
+    RECORDING_URL,
+    RECORDINGS_DIR,
+    SERVICE_DOWNLOAD_RECORDING,
     SERVICE_LIST_RECORDINGS,
     SERVICE_SEND_RAW_COMMAND,
 )
@@ -55,6 +62,7 @@ from .coordinator import (
     sleep_issue_id,
 )
 from .firmware import IWFCamFirmwareCoordinator, remove_restore_image
+from .http_views import IWFCamRecordingView
 from .protocol import (
     IWFCamClient,
     LoginError,
@@ -64,6 +72,7 @@ from .protocol import (
     resolve_host,
 )
 from .protocol.firmware import CLASS_DEVICE, SUB_OTA_TRIGGER
+from .recording_store import IWFCamRecordingStore, RecordingCache
 from .recordings import IWFCamRecordingsCoordinator
 from .stream.manager import (
     async_acquire_server,
@@ -106,6 +115,9 @@ SEND_RAW_SCHEMA = vol.Schema(
 
 # Schemas of the SD card and schedule services.
 LIST_RECORDINGS_SCHEMA = vol.Schema({vol.Required(ATTR_CONFIG_ENTRY_ID): cv.string})
+DOWNLOAD_RECORDING_SCHEMA = vol.Schema(
+    {vol.Required(ATTR_CONFIG_ENTRY_ID): cv.string, vol.Required(ATTR_NAME): cv.string}
+)
 
 
 def _loaded_entry(hass: HomeAssistant, entry_id: str) -> IWFCamConfigEntry:
@@ -194,6 +206,28 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         schema=SEND_RAW_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
     )
+    async def async_download_recording(call: ServiceCall) -> ServiceResponse:
+        """Download a recording into the cache and return where it is and how to fetch it."""
+        entry = _loaded_entry(hass, call.data[ATTR_CONFIG_ENTRY_ID])
+        store = entry.runtime_data.recording_store
+        name = call.data[ATTR_NAME]
+        path = await store.async_get(name)  # translated errors for unknown names and failed downloads
+        return {
+            "name": name,
+            "size_bytes": store.size_of(name),
+            "cached": True,
+            "path": str(path),
+            "url": RECORDING_URL.format(entry_id=entry.entry_id, name=name),
+        }
+
+    hass.http.register_view(IWFCamRecordingView())
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_DOWNLOAD_RECORDING,
+        async_download_recording,
+        schema=DOWNLOAD_RECORDING_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
     hass.services.async_register(
         DOMAIN,
         SERVICE_LIST_RECORDINGS,
@@ -241,6 +275,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
     # Recordings of the SD card: only read when the camera reported a card state (a camera without
     # SD support is never asked), so the setup is not held up by a list that cannot come.
     recordings = IWFCamRecordingsCoordinator(hass, entry, client)
+    recording_store = IWFCamRecordingStore(
+        hass,
+        entry.entry_id,
+        client,
+        recordings,
+        int(entry.options.get(CONF_RECORDING_CACHE_MB, DEFAULT_RECORDING_CACHE_MB)),
+    )
     read_recordings = status_coordinator.data is not None and status_coordinator.data.sd_total_mib is not None
     # Installed vs latest official firmware; an unreachable update service is no error.
     firmware = IWFCamFirmwareCoordinator(hass, entry, client, coordinator)
@@ -252,6 +293,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
         status_coordinator=status_coordinator,
         firmware=firmware,
         recordings=recordings,
+        recording_store=recording_store,
         options=dict(entry.options),
         stream_server=await _async_start_stream_source(hass, entry, client),
         external_server=await async_start_external(hass, entry, client),
@@ -277,6 +319,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> b
     """Unload a config entry and free the camera session slot."""
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
+        entry.runtime_data.recording_store.cancel()
         await async_stop_external(hass, entry, entry.runtime_data.external_server)
         server = entry.runtime_data.stream_server
         if server is not None:
@@ -289,8 +332,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> b
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> None:
-    """Delete the saved restore image of a removed camera."""
+    """Delete the saved restore image and the downloaded recordings of a removed camera."""
     await hass.async_add_executor_job(remove_restore_image, hass, entry.entry_id)
+    cache = RecordingCache(Path(hass.config.path(RECORDINGS_DIR)), 0)
+    await hass.async_add_executor_job(cache.remove_entry, entry.entry_id)
 
 
 async def _async_start_stream_source(

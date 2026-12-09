@@ -46,7 +46,7 @@ import logging
 import socket
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
@@ -99,6 +99,7 @@ from .sdcard import (
     CLASS_IR,
     CLASS_SD,
     SUB_IR_SET,
+    SUB_SD_CHUNK,
     SUB_SD_FORMAT,
     SUB_SD_LIST,
     SUB_SD_READ,
@@ -110,13 +111,16 @@ from .sdcard import (
     SdFile,
     SdMutation,
     SdNoCardError,
+    SdValueError,
     build_guarded,
+    build_sd_download,
     ir_with_schedule,
     is_guarded_command,
     is_reliable_control,
     merge_sd_files,
     parse_control_datagram,
     parse_ir_schedule,
+    parse_sd_chunk,
     parse_sd_config,
     reliable_ack_id,
     with_changes,
@@ -169,7 +173,7 @@ FRESH_FRAME_AGE = 1.0
 STATUS_WAIT = 4.0
 
 # Records whose payload is not kept in logs: only their length is (Wi-Fi scan list, recordings list).
-_PRIVATE_RECORDS = frozenset({(CLASS_WIFI, SUB_WIFI), (CLASS_SD, SUB_SD_LIST)})
+_PRIVATE_RECORDS = frozenset({(CLASS_WIFI, SUB_WIFI), (CLASS_SD, SUB_SD_LIST), (CLASS_SD, SUB_SD_CHUNK)})
 
 # Answers a status poll waits for (besides one battery push on the session).
 _STATUS_AWAITED = ((CLASS_POWER, SUB_POWER_READ), (CLASS_WIFI, SUB_WIFI), (CLASS_SETTINGS, SUB_SETTINGS_READ))
@@ -195,6 +199,10 @@ SD_SETTLE = 0.3  # pause before the second read-back
 FORMAT_GAP = 0.1  # the format record is sent twice, this far apart
 FORMAT_POLL_TIMEOUT = 15.0  # how long the card is polled for "all space free" after a format
 FORMAT_POLL_INTERVAL = 0.5
+CHUNK_WAIT = 1.5  # how long one download chunk is awaited before its request is repeated
+CHUNK_RETRIES = 3  # repeats of one chunk request before the download fails
+DOWNLOAD_BASE = 60.0  # download time cap: this plus DOWNLOAD_PER_KB per kB of the file
+DOWNLOAD_PER_KB = 0.02
 
 
 class SettingNotAcknowledged(ConnectionError):
@@ -203,6 +211,14 @@ class SettingNotAcknowledged(ConnectionError):
 
 class SdListError(ConnectionError):
     """The camera did not deliver the recordings list in time."""
+
+
+class SdDownloadNoData(ConnectionError):
+    """The camera never delivered the first chunk of a recording."""
+
+
+class SdDownloadStalled(ConnectionError):
+    """Chunks of a recording stopped arriving part way (or the time cap ran out)."""
 
 
 class SdFormatNotVerified(ConnectionError):
@@ -506,6 +522,7 @@ class IWFCamClient:
         self._session: _Session | None = None
         self._lock = asyncio.Lock()  # serialises opening sessions
         self._write_lock = asyncio.Lock()  # serialises settings writes (acks must not mix)
+        self._transfer_lock = asyncio.Lock()  # one recording download at a time
         self._frame_waiters: list[asyncio.Future] = []
         self._subscriptions: list[MediaSubscription] = []
         self._listeners: list[Callable[[], None]] = []
@@ -1112,6 +1129,76 @@ class IWFCamClient:
                     raise SdListError("the card holds data but no list arrived")
                 return []
             raise SdListError("camera did not deliver the recordings list")
+
+    @property
+    def transfer_active(self) -> bool:
+        """True while a recording is being downloaded."""
+        return self._transfer_lock.locked()
+
+    async def async_download_sd_file(
+        self,
+        name: str,
+        size: int,
+        write: Callable[[bytes], Awaitable[None]],
+        progress: Callable[[int, int], None] | None = None,
+    ) -> None:
+        """Read the recording ``name`` (``size`` bytes, from the list) chunk by chunk.
+
+        The request is class 0x0f / sub 6 ``{name, offset}``; the camera answers with ONE chunk
+        (class 0x0f / sub 7, ``{name, offset, len, data}``) per request, so the next offset
+        (``offset += len``) is requested until ``size`` is reached. The size field inside the AVI is a
+        placeholder and is not used. ``write`` receives the data in order. A chunk that does not
+        arrive is asked for again (:data:`CHUNK_RETRIES` times); :class:`SdDownloadNoData` when the
+        first chunk never comes, :class:`SdDownloadStalled` later or when the time cap ran out. Read-only
+        towards the card; one download at a time.
+        """
+        if size <= 0:
+            raise SdValueError("the recording size is unknown")
+        build_sd_download(0, name, 0)  # validates the name before a session is opened
+        deadline = time.monotonic() + DOWNLOAD_BASE + DOWNLOAD_PER_KB * (size / 1024)
+        async with self._transfer_lock, self._sd_session() as (session, collected):
+            done = 0
+            first_demand = last_bump = session.last_demand
+            try:
+                while done < size:
+                    chunk = await self._fetch_chunk(session, collected, name, done, deadline)
+                    if chunk is None:
+                        if done == 0:
+                            raise SdDownloadNoData("the camera does not deliver the recording")
+                        raise SdDownloadStalled(f"the download stalled at {done} of {size} bytes")
+                    data = chunk[: size - done]  # the last chunk may carry padding
+                    await write(data)
+                    done += len(data)
+                    session.last_demand = last_bump = time.monotonic()  # a long transfer keeps the session open
+                    if progress is not None:
+                        progress(done, size)
+            finally:
+                if session.last_demand == last_bump:  # nobody else used the session: let it be released
+                    session.last_demand = first_demand
+
+    async def _fetch_chunk(
+        self, session: _Session, collected: list[ControlRecord], name: str, offset: int, deadline: float
+    ) -> bytes | None:
+        """Request the chunk at ``offset`` and return its data; None when it never arrives."""
+        collected.clear()  # only this chunk's answer matters (and the list must not grow with the file)
+        found: list[bytes] = []
+
+        def got() -> bool:
+            for rec in collected:
+                if (rec.cls, rec.sub) == (CLASS_SD, SUB_SD_CHUNK):
+                    parsed = parse_sd_chunk(rec.payload, name)
+                    if parsed is not None and parsed[0] == offset:
+                        found.append(parsed[1])
+                        return True
+            return False
+
+        for _ in range(CHUNK_RETRIES + 1):
+            session.send(build_sd_download(session.id, name, offset))
+            if await self._wait_until(got, min(CHUNK_WAIT, max(deadline - time.monotonic(), 0.0))):
+                return found[0]
+            if time.monotonic() >= deadline:
+                break
+        return None
 
     async def async_set_sd_config(self, change: SdMutation) -> SdConfig:
         """Change record settings by read-modify-write and return the config read back.

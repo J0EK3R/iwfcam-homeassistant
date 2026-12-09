@@ -279,6 +279,7 @@ def test_guarded_gate_enumeration() -> None:
         (CLASS_SD, SUB_SD_READ): [0],
         (CLASS_SD, SUB_SD_WRITE): [120],
         (CLASS_SD, SUB_SD_LIST): [0],
+        (CLASS_SD, 6): [104],
         (CLASS_SD, SUB_SD_FORMAT): [0],
         (CLASS_IR, SUB_IR_SET): [40],
     }

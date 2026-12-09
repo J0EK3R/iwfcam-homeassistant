@@ -56,6 +56,7 @@ from .const import (
     CONF_FIRMWARE_FILE,
     CONF_FIRMWARE_UPLOAD,
     CONF_IDLE_TIMEOUT,
+    CONF_RECORDING_CACHE_MB,
     CONF_STREAM_SOURCE,
     CONF_UID,
     DEFAULT_BUILTIN_STREAM,
@@ -63,11 +64,14 @@ from .const import (
     DEFAULT_EXTERNAL_LISTEN,
     DEFAULT_EXTERNAL_PORT,
     DEFAULT_IDLE_TIMEOUT,
+    DEFAULT_RECORDING_CACHE_MB,
     DOMAIN,
     MAX_EXTERNAL_PORT,
     MAX_IDLE_TIMEOUT,
+    MAX_RECORDING_CACHE_MB,
     MIN_EXTERNAL_PORT,
     MIN_IDLE_TIMEOUT,
+    MIN_RECORDING_CACHE_MB,
 )
 from .coordinator import IWFCamConfigEntry
 from .firmware import is_allowed_firmware_path, store_uploaded_image
@@ -565,6 +569,17 @@ class IWFCamOptionsFlow(OptionsFlow):
                         max=MAX_IDLE_TIMEOUT,
                         step=1,
                         unit_of_measurement="s",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_RECORDING_CACHE_MB, default=values.get(CONF_RECORDING_CACHE_MB, DEFAULT_RECORDING_CACHE_MB)
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_RECORDING_CACHE_MB,
+                        max=MAX_RECORDING_CACHE_MB,
+                        step=1,
+                        unit_of_measurement="MB",
                         mode=NumberSelectorMode.BOX,
                     )
                 ),

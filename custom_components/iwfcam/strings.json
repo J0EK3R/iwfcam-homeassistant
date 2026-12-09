@@ -66,7 +66,8 @@
           "external_username": "User name",
           "external_password": "New password",
           "external_secret_path": "Secret path",
-          "external_regenerate": "Generate new password and path"
+          "external_regenerate": "Generate new password and path",
+          "recording_cache_mb": "Recording cache size"
         },
         "data_description": {
           "builtin_stream": "Offers the camera to Home Assistant's go2rtc (WebRTC with sound, needs ffmpeg). A configured stream source below takes precedence.",
@@ -80,7 +81,8 @@
           "external_username": "1-32 characters: letters, digits, dot, dash, underscore.",
           "external_password": "Leave empty to keep the generated password. At least 12 characters when you set your own.",
           "external_secret_path": "Adds a random token to the path. Without it the path is /live.",
-          "external_regenerate": "Replaces the password and the path token; update the source line in go2rtc."
+          "external_regenerate": "Replaces the password and the path token; update the source line in go2rtc.",
+          "recording_cache_mb": "Disk space for recordings downloaded from the SD card (media browser). Least recently used recordings are deleted when it is full."
         },
         "description": "Streams of this camera. The external stream for a go2rtc outside Home Assistant is off by default. Warning: RTSP is not encrypted; use it only on a trusted network. Current source line (keep it secret): {line}"
       },
@@ -428,6 +430,24 @@
     },
     "ir_times_equal": {
       "message": "The start and end time are the same after rounding to 15 minutes."
+    },
+    "sd_busy": {
+      "message": "A format is running, the recording cannot be downloaded now."
+    },
+    "sd_recording_unknown": {
+      "message": "This recording is not on the card (or the list is out of date). Refresh the recordings and try again."
+    },
+    "sd_download_no_data": {
+      "message": "The camera does not deliver the recording. Try again later."
+    },
+    "sd_download_incomplete": {
+      "message": "The download stopped before the whole recording arrived. Nothing was saved."
+    },
+    "sd_download_invalid": {
+      "message": "The downloaded file is not the expected recording (wrong size or not an AVI). Nothing was saved."
+    },
+    "sd_cache_full": {
+      "message": "The recording is larger than the recording cache. Raise the cache size in the options."
     }
   },
   "issues": {
@@ -474,6 +494,20 @@
         "config_entry_id": {
           "name": "Camera",
           "description": "The camera to read the recordings from."
+        }
+      }
+    },
+    "download_recording": {
+      "name": "Download recording",
+      "description": "Downloads a recording from the SD card into the cache (read-only towards the card) and returns its path and URL. The file is Motion-JPEG in an AVI container; whether a player can show it depends on the player.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Camera",
+          "description": "The camera to download from."
+        },
+        "name": {
+          "name": "Recording name",
+          "description": "The file name from the recordings list, for example 2026-12-09_08-20-13.avi."
         }
       }
     }

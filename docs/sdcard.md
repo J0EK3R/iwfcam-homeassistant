@@ -58,8 +58,31 @@ that is being written already counts as used space).
 After a format the integration checks that the card reports all space free (free space equals capacity). On a card that
 was already empty this holds at once, so it shows the card state, not that data was erased.
 
+## Recordings in the media browser
+
+Open **Media** in Home Assistant and choose **iWFCam**: camera, then day, then recording (newest first, times are the
+camera's local clock). Playing a recording downloads it from the card into a cache on the Home Assistant host
+(`<config>/iwfcam_recordings/<camera>/`) and serves it with `Range` support as `video/x-msvideo`; the next play uses the
+cached file. The download is read-only towards the card: the camera sends one chunk of about 900 bytes per request, so the
+integration asks chunk by chunk until the size from the recordings list is reached (the size inside the AVI header is a
+placeholder and not used), checks size and AVI header and only then moves the file into place. A failed or interrupted
+download leaves nothing behind; one download runs at a time, concurrent requests for the same file share it, and a
+format in progress refuses it (and a running download refuses a format).
+
+The cache size is the option **Recording cache size** (default 1024 MB, 100 to 20000): when it is full the least recently
+used recordings are deleted; a recording larger than the whole cache is refused. Removing the camera from Home Assistant
+deletes its cached recordings.
+
+**Limits.** The recordings are Motion-JPEG in an AVI container. The file is delivered unchanged; there is no conversion to
+MP4, and browsers and some players cannot play AVI. Whether a recording plays depends on the player (VLC and ffmpeg based
+players can; the Home Assistant web player may not). Throughput is limited by the one-chunk-per-request transfer. There
+are **no thumbnails**: the camera firmware tested does not implement the thumbnail request. Playback streaming from the
+card is not part of this version.
+
 ## Services
 
+- `iwfcam.download_recording` (`config_entry_id`, `name`): downloads a recording into the cache and returns `name`,
+  `size_bytes`, `cached`, `path` and `url`.
 - `iwfcam.list_recordings` (`config_entry_id`): reads the list and returns **all** recordings (`count`,
   `total_size_bytes`, `recordings`: name, start, end, duration_s, size_bytes, newest first).
 

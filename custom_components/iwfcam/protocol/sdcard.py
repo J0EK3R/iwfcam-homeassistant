@@ -12,14 +12,16 @@ a camera without a card reports ``0 / 0``, ``nRecLong`` is in **minutes**, ``nRe
 Safety rule of this module: :func:`build_guarded` is the only way the integration builds a record
 that can change the camera beyond the plain settings writes. It builds exactly 0x0f/0 and 0x0f/2
 (reads), 0x0f/1 (the 120 byte record), 0x0f/4 (format: empty payload **and** an explicit
-``confirm_erase``) and 0x13/2 (the 40 byte IR record). Playback / delete (0x0f/3), download
-(0x0f/6) and thumbnail (0x0f/8) cannot be built. The two writes 0x0f/1 and 0x13/2 are derived
+``confirm_erase``), 0x13/2 (the 40 byte IR record) and the read-only download request 0x0f/6.
+Playback / delete (0x0f/3) and thumbnail (0x0f/8) cannot be built (the camera tested does not
+implement the thumbnail request at all). The two writes 0x0f/1 and 0x13/2 are derived
 from static analysis and have not been verified on real hardware: they are only ever sent as a
 read-modify-write of the record the camera just reported, with a read-back comparison.
 """
 
 from __future__ import annotations
 
+import re
 import struct
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -33,6 +35,8 @@ SUB_SD_READ = 0  # status + record settings (120 bytes)
 SUB_SD_WRITE = 1  # record settings (the same 120 bytes)
 SUB_SD_LIST = 2  # recordings list
 SUB_SD_FORMAT = 4  # format the card (empty payload)
+SUB_SD_DOWNLOAD = 6  # download request: name[0x64] + u32 offset (read-only)
+SUB_SD_CHUNK = 7  # the camera's answer: one chunk of the file
 
 SD_CONFIG_LEN = 120
 _FILE_HEADER_LEN = 12
@@ -592,12 +596,49 @@ def is_guarded_command(cls: int, sub: int) -> bool:
     return (cls == CLASS_SD and sub not in RAW_SD_READS) or (cls, sub) == (CLASS_IR, SUB_IR_SET)
 
 
+# --- recording download (class 0x0f sub 6 -> sub 7) ------------------------------------------
+DOWNLOAD_REQUEST_LEN = 104  # char name[0x64] + u32 offset
+_NAME_FIELD_LEN = 0x64
+_CHUNK_HEADER_LEN = 0x6C  # name[0x64] + u32 offset + u32 len, then the data
+_RECORDING_NAME = re.compile(r"^[0-9A-Za-z_.-]+\.avi$")
+
+
+def valid_recording_name(name: str) -> bool:
+    """True for a plausible recording name: no path parts, ends in .avi, fits the name field."""
+    return len(name) < 0x24 and bool(_RECORDING_NAME.match(name))
+
+
+def build_sd_download(session: int, name: str, offset: int) -> bytes:
+    """The download request for the chunk at ``offset`` (``SdValueError`` for an invalid name)."""
+    if not valid_recording_name(name) or not 0 <= offset <= 0xFFFFFFFF:
+        raise SdValueError("invalid recording name or offset")
+    payload = name.encode("ascii").ljust(_NAME_FIELD_LEN, b"\x00") + struct.pack("<I", offset)
+    return build_guarded(session, CLASS_SD, SUB_SD_DOWNLOAD, payload)
+
+
+def parse_sd_chunk(payload: bytes, name: str) -> tuple[int, bytes] | None:
+    """Decode a 0x0f/7 payload ``name[0x64], u32 offset, u32 len, data[len]``; None when it is
+    malformed or belongs to another recording."""
+    if len(payload) < _CHUNK_HEADER_LEN or _c_string(payload[:_NAME_FIELD_LEN]) != name:
+        return None
+    offset, length = struct.unpack_from("<II", payload, _NAME_FIELD_LEN)
+    if length == 0 or length > len(payload) - _CHUNK_HEADER_LEN:
+        return None
+    return offset, bytes(payload[_CHUNK_HEADER_LEN : _CHUNK_HEADER_LEN + length])
+
+
+def verify_avi(head: bytes) -> bool:
+    """True when ``head`` starts like an AVI (``RIFF``, any size, ``AVI ``). The size field is a
+    placeholder on this camera and is ignored."""
+    return len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"AVI "
+
+
 def build_guarded(session: int, cls: int, sub: int, payload: bytes = b"", *, confirm_erase: bool = False) -> bytes:
     """Build a record of the guarded commands; ``SdNotAllowedError`` for everything else.
 
-    Builds only 0x0f/0 and 0x0f/2 (empty reads), 0x0f/1 (exactly 120 bytes), 0x0f/4 (empty AND
-    ``confirm_erase``) and 0x13/2 (exactly 40 bytes). The format without ``confirm_erase`` is
-    refused before any record exists.
+    Builds only 0x0f/0 and 0x0f/2 (empty reads), 0x0f/6 (the 104 byte download request, a read),
+    0x0f/1 (exactly 120 bytes), 0x0f/4 (empty AND ``confirm_erase``) and 0x13/2 (exactly 40 bytes).
+    The format without ``confirm_erase`` is refused before any record exists.
     """
     payload = bytes(payload)
     allowed = False
@@ -609,6 +650,8 @@ def build_guarded(session: int, cls: int, sub: int, payload: bytes = b"", *, con
         if not payload and not confirm_erase:
             raise SdNotAllowedError("formatting needs an explicit confirmation")
         allowed = not payload
+    elif cls == CLASS_SD and sub == SUB_SD_DOWNLOAD:
+        allowed = len(payload) == DOWNLOAD_REQUEST_LEN
     elif cls == CLASS_IR and sub == SUB_IR_SET:
         allowed = len(payload) == IR_RECORD_LEN
     if not allowed:

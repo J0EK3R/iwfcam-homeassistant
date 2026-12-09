@@ -44,3 +44,16 @@ list_recordings:
       selector:
         config_entry:
           integration: iwfcam
+
+download_recording:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: iwfcam
+    name:
+      required: true
+      example: "2026-12-09_08-20-13.avi"
+      selector:
+        text:

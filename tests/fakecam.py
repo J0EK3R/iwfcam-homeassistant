@@ -124,6 +124,16 @@ SAMPLE_FILES = [
 ]
 
 
+def fake_file(name: str, size: int) -> bytes:
+    """Deterministic content of a fake recording: an AVI header with a placeholder RIFF size, then a pattern."""
+    data = bytearray((i * 7 + len(name)) & 0xFF for i in range(size))
+    if size >= 12:
+        data[:4] = b"RIFF"
+        data[4:8] = struct.pack("<I", 51 << 20)  # oversized placeholder, as on the real camera
+        data[8:12] = b"AVI "
+    return bytes(data)
+
+
 def sd_config_record(
     *,
     status: int = 0,
@@ -261,6 +271,9 @@ class FakeCamConfig:
     sd_dup: bool = False  # send every list frame twice with the same packet id
     sd_drop_first: bool = False  # lose the last fragment of the first list transmission
     sd_format_delay: float = 0.0  # seconds until a format wipes the card
+    sd_download_no_data: bool = False  # never answer a download request
+    sd_download_lose: int | None = None  # never answer the request at this offset
+    sd_download_drop_first: bool = False  # lose the first reply of every chunk
     sd_pack_entries: int = 0  # split the list into packs (datagrams) of this many entries; 0 = one datagram
     sd_pack_raw: bool = False  # packs after the first carry bare entries without the 12 byte header
     sd_only_first_pack: bool = False  # send only the first pack (a list that arrives partly)
@@ -331,6 +344,8 @@ class FakeCam:
         self.sd_mode, self.sd_clip, self.sd_voice, self.sd_loop = 2, 3, True, True
         self.sd_schedule = (0xFFFFFFFF,) * 21
         self.sd_commands: list[tuple[int, int, bytes]] = []  # every class 0x0f / 0x13 sub 2 command received
+        self.download_requests: list[tuple[str, int]] = []  # (name, offset) of every 0x0f / 6 received
+        self._dropped: set[tuple[str, int]] = set()
         self.format_count = 0  # format records (0x0f / 4) received
         self.list_ids: set[int] = set()  # low 16 bits of the list packet ids sent completely
         self.acked_ids: set[int] = set()  # frame ids the client acknowledged
@@ -613,8 +628,8 @@ class FakeCam:
     def _on_sd(self, proto, rec) -> None:
         """Class 0x0f: read (0), write (1), list (2), format (4); other subs are only recorded."""
         self.sd_commands.append((rec.cls, rec.sub, rec.payload))
-        if rec.sub in (3, 6, 8):
-            self.forbidden.append((rec.cls, rec.sub))  # playback / delete, download, thumbnail
+        if rec.sub in (3, 8):
+            self.forbidden.append((rec.cls, rec.sub))  # playback / delete, thumbnail
         if rec.sub == 0:
             self.status_requests.append((rec.cls, rec.sub))
         if not self.cfg.sd_enabled:
@@ -643,10 +658,30 @@ class FakeCam:
                 if self.cfg.sd_only_first_pack:
                     datagrams = datagrams[:1]
                 self._tasks.append(asyncio.get_running_loop().create_task(self._send_list(proto, datagrams)))
+        elif rec.sub == 6 and len(rec.payload) == 104:
+            self._on_download(proto, rec.payload)
         elif rec.sub == 4 and not rec.payload:
             self.format_count += 1
             if self.sd_size > 0:
                 self._tasks.append(asyncio.get_running_loop().create_task(self._wipe()))
+
+    def _on_download(self, proto, payload: bytes) -> None:
+        """Answer a download request with ONE chunk (0x0f / 7): name[0x64], offset, len, data (896 bytes)."""
+        name = payload[:0x64].rstrip(b"\x00").decode()
+        offset = struct.unpack_from("<I", payload, 0x64)[0]
+        self.download_requests.append((name, offset))
+        cfg = self.cfg
+        if cfg.sd_download_no_data or offset == cfg.sd_download_lose:
+            return
+        if cfg.sd_download_drop_first and (name, offset) not in self._dropped:
+            self._dropped.add((name, offset))
+            return
+        size = next((f[3] for f in self.sd_files if f[0] == name), 0)
+        if offset >= size:
+            return
+        length = min(896, size - offset)
+        chunk = payload[:0x64] + struct.pack("<II", offset, length) + fake_file(name, size)[offset : offset + length]
+        self._send_control(proto, 0x0F, 7, chunk)
 
     async def _wipe(self) -> None:
         """Wipe the card after the configured delay (free = size, no recordings)."""
