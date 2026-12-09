@@ -332,80 +332,55 @@ def parse_sd_files(payload: bytes) -> tuple[list[SdFile], int]:
     return files, declared
 
 
-def merge_sd_files(payloads: list[bytes]) -> tuple[list[SdFile], int]:
-    """Combine the payloads of all list datagrams received for one request.
-
-    A long list arrives in several packs (and each pack is re-sent until it is acknowledged), so one
-    datagram may hold only part of the recordings. The announced count is the one of the first payload
-    that starts with a plausible count; a payload that starts with that count carries the 12 byte
-    header, any other payload is a continuation of bare entries. Entries are de-duplicated by name and
-    sorted by start time. The list is complete when ``len(files) >= declared``.
-    """
-    declared = None
-    for payload in payloads:
-        if len(payload) >= _FILE_HEADER_LEN and struct.unpack_from("<I", payload, 0)[0] <= MAX_SD_FILES:
-            declared = struct.unpack_from("<I", payload, 0)[0]
-            break
-    if declared is None:
-        raise ShortPacketError("no recordings list header in the received packs")
-    seen: dict[str, SdFile] = {}
-    for payload in payloads:
-        has_header = len(payload) >= _FILE_HEADER_LEN and struct.unpack_from("<I", payload, 0)[0] == declared
-        body = payload if has_header else bytes(_FILE_HEADER_LEN) + payload  # bare entries get a header
-        for entry in parse_sd_files(body)[0]:
-            seen.setdefault(entry.name, entry)
-    return sorted(seen.values(), key=lambda f: (f.start, f.name)), declared
-
-
 # -------------------------------------------------------- control over reliable frames
 
-# A type 3 record whose u32 at 0x0c is this value carries a control datagram (not video / audio).
+# A type 3 record whose u32 at 0x0c is this value carries a control datagram (or the live / playback
+# stream, which uses channel 2): only channel 1 frames are control replies.
 RELIABLE_SUBTYPE = 0x00030001
-_RELIABLE_HEADER_LEN = 0x20
+RELIABLE_CONTROL_CHANNEL = 1
+_RELIABLE_CLASSIFY_LEN = 0x20  # enough to read the subtype
+_RELIABLE_HEADER_LEN = 0x24  # up to the payload
+RELIABLE_MAX_FRAGMENTS = 1024
 # Firmware per-message cap (0xd1a0) plus slack for the datagram header.
 MAX_RELIABLE_DATAGRAM = 0xD1A0 + 0x40
-RELIABLE_EXPIRY = 10.0  # seconds after which an unfinished packet id is dropped
-RELIABLE_MAX_PENDING = 16  # concurrently incomplete packet ids
-RELIABLE_DONE_KEEP = 64  # finished packet ids remembered for the de-duplication
+RELIABLE_EXPIRY = 10.0  # seconds after which an unfinished message is dropped
+RELIABLE_MAX_PENDING = 16  # concurrently incomplete messages
+RELIABLE_DONE_KEEP = 64  # finished message ids remembered for the de-duplication
 _DATAGRAM_HEADER_LEN = 0x14
 
 
 def is_reliable_control(raw: bytes) -> bool:
-    """True for a type 3 record that carries a control datagram (subtype word 0x00030001)."""
-    return len(raw) >= _RELIABLE_HEADER_LEN and struct.unpack_from("<I", raw, 0x0C)[0] == RELIABLE_SUBTYPE
+    """True for a type 3 record with the control-over-reliable subtype 0x00030001 (any channel)."""
+    return len(raw) >= _RELIABLE_CLASSIFY_LEN and struct.unpack_from("<I", raw, 0x0C)[0] == RELIABLE_SUBTYPE
 
 
 def reliable_ack_id(raw: bytes) -> int:
-    """The id to acknowledge: the low 16 bits of the packet id (u32 at 0x10)."""
+    """The id to acknowledge: the low 16 bits of the pktid (u32 at 0x10); all fragments share it."""
     return struct.unpack_from("<I", raw, 0x10)[0] & 0xFFFF
 
 
 @dataclass(slots=True)
 class _Pending:
-    """Fragments collected for one packet id."""
+    """Fragments collected for one message id."""
 
-    dglen: int
+    total: int  # announced payload length
+    count: int  # announced fragment count
     started: float
-    frags: dict[int, bytes] = field(default_factory=dict)  # fragment offset -> data
-
-    def assemble(self) -> bytes | None:
-        """Join the fragments when they cover ``[0, dglen)`` without a gap."""
-        buf = bytearray()
-        for off in sorted(self.frags):
-            if off > len(buf):
-                return None  # gap
-            data = self.frags[off]
-            if off + len(data) > len(buf):
-                buf += data[len(buf) - off :]
-        return bytes(buf[: self.dglen]) if len(buf) >= self.dglen else None
+    frags: dict[int, bytes] = field(default_factory=dict)  # fragment index -> payload
 
 
 class ReliableControlReassembler:
-    """Reassembles control datagrams carried by reliable frames, per packet id.
+    """Reassembles control datagrams carried by reliable frames, per message id.
 
-    The camera re-sends a whole reply with a NEW packet id until it sees an ACK, so duplicates of
-    an unfinished or finished packet id are ignored while a re-send with a new id is delivered
-    again. Memory is bounded (pending ids, remembered finished ids, datagram size).
+    ONE datagram is split into several frames of at most 0x408 payload bytes. Per frame (offsets
+    from ``2TEG``): ``+0x08`` channel (1 = control reply, the stream uses 2), ``+0x10`` pktid (low 16
+    bits = message id, the same on all fragments and the id to acknowledge; high 16 bits = fragment
+    index), ``+0x14`` length of THIS fragment's payload, ``+0x18`` fragment count, ``+0x1c`` reserved,
+    ``+0x20`` total payload length (repeated on every fragment), ``+0x24`` the payload. The datagram is
+    complete when all fragments are there and their lengths add up to the total. The camera sends all
+    fragments up front and repeats the whole set with a NEW message id until it is acknowledged, so a
+    finished id is not delivered twice while a re-send with a new id is delivered again. Memory is
+    bounded (pending messages, remembered ids, datagram size).
     """
 
     def __init__(self) -> None:
@@ -414,32 +389,40 @@ class ReliableControlReassembler:
 
     def add(self, raw: bytes, now: float) -> bytes | None:
         """Feed one frame (a complete type 3 record); return the datagram it completed, if any."""
-        if not is_reliable_control(raw):
+        if not is_reliable_control(raw) or len(raw) < _RELIABLE_HEADER_LEN:
             return None
+        channel, _subtype, pktid, fraglen, count = struct.unpack_from("<IIIII", raw, 0x08)
+        (total,) = struct.unpack_from("<I", raw, 0x20)
+        if channel != RELIABLE_CONTROL_CHANNEL:
+            return None  # the live / playback stream shares the subtype
         for pid in [p for p, item in self._pending.items() if now - item.started > RELIABLE_EXPIRY]:
             del self._pending[pid]
-        pid, dglen, _flag, off = struct.unpack_from("<IIII", raw, 0x10)
-        data = raw[_RELIABLE_HEADER_LEN:]
-        if pid in self._done or dglen == 0 or dglen > MAX_RELIABLE_DATAGRAM or off >= dglen:
+        msg, index = pktid & 0xFFFF, pktid >> 16
+        if (
+            msg in self._done
+            or fraglen == 0
+            or not 0 < count <= RELIABLE_MAX_FRAGMENTS
+            or index >= count
+            or not 0 < total <= MAX_RELIABLE_DATAGRAM
+            or len(raw) - _RELIABLE_HEADER_LEN < fraglen
+        ):
             return None
-        if off == 0:
-            if len(data) < 4:
-                return None
-            data = data[4:]  # strip the datagram length prefix
-        pending = self._pending.get(pid)
+        pending = self._pending.get(msg)
         if pending is None:
             while len(self._pending) >= RELIABLE_MAX_PENDING:  # bound what a flood can use
                 oldest = min(self._pending, key=lambda p: self._pending[p].started)
                 del self._pending[oldest]
-            pending = self._pending[pid] = _Pending(dglen, now)
-        if pending.dglen != dglen:
-            return None  # inconsistent announcements for one id
-        pending.frags[off] = bytes(data)
-        datagram = pending.assemble()
-        if datagram is None:
+            pending = self._pending[msg] = _Pending(total, count, now)
+        if (pending.total, pending.count) != (total, count):
+            return None  # inconsistent announcements for one message id
+        pending.frags[index] = bytes(raw[_RELIABLE_HEADER_LEN : _RELIABLE_HEADER_LEN + fraglen])
+        if len(pending.frags) < count:
             return None
-        del self._pending[pid]
-        self._done.append(pid)
+        del self._pending[msg]
+        datagram = b"".join(pending.frags[i] for i in range(count))
+        if len(datagram) != total:
+            return None  # the lengths do not add up: drop it, the camera repeats the set
+        self._done.append(msg)
         del self._done[: -RELIABLE_DONE_KEEP]
         return datagram
 

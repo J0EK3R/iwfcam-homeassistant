@@ -290,26 +290,21 @@ def _files(n: int) -> list[tuple[str, int, int, int]]:
     ]
 
 
+@pytest.mark.parametrize("count", [21, 55, 74])
 @pytest.mark.parametrize(
     "cfg",
-    [
-        {"sd_pack_entries": 9},
-        {"sd_pack_entries": 9, "sd_pack_raw": True},
-        {"sd_pack_entries": 9, "sd_fragment": 300, "sd_dup": True},
-        {"sd_pack_entries": 9, "sd_drop_first": True},
-        {"sd_fragment": 400},
-    ],
-    ids=["packs", "bare packs", "small fragments dup", "lost fragment", "one datagram"],
+    [{}, {"sd_fragment": 300, "sd_dup": True}, {"sd_drop_first": True}],
+    ids=["hardware fragments", "small fragments dup", "lost fragment"],
 )
-async def test_list_of_many_entries_is_complete(make_cam, cfg: dict) -> None:
-    fake = await make_cam(sd_files=_files(21), **cfg)
+async def test_list_of_many_entries_is_complete(make_cam, cfg: dict, count: int) -> None:
+    fake = await make_cam(sd_files=_files(count), **cfg)
     files = await _client(fake).async_list_sd_files(wait=5)
-    assert len(files) == 21 and files[0].name == _files(21)[0][0] and files[-1].name == _files(21)[-1][0]
+    assert len(files) == count and files[0].name == _files(count)[0][0] and files[-1].name == _files(count)[-1][0]
 
 
-async def test_partial_list_is_an_error_not_a_short_list(make_cam) -> None:
-    fake = await make_cam(sd_files=_files(21), sd_pack_entries=9, sd_only_first_pack=True)
-    with pytest.raises(SdListError, match="only 9 of 21"):
+async def test_incomplete_datagram_is_an_error_not_a_short_list(make_cam) -> None:
+    fake = await make_cam(sd_files=_files(21), sd_never_complete=True)  # the last fragment never arrives
+    with pytest.raises(SdListError):
         await _client(fake).async_list_sd_files(wait=1.2)
 
 

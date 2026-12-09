@@ -421,7 +421,7 @@ async def test_recordings_sensor_shows_every_announced_entry(hass: HomeAssistant
         (f"2026-12-09_08-{i:02d}-{i:02d}.avi", 1796804414 + 181 * i, 1796804414 + 181 * i + 180, 1000 + i)
         for i in range(21)
     ]
-    async with _camera(hass, sd_files=files, sd_pack_entries=9):
+    async with _camera(hass, sd_files=files):
         recordings = _state(hass, "sensor", "recordings")
         assert recordings.state == "21"  # the announced count, not the first pack
         assert len(recordings.attributes["recordings"]) == 20 and recordings.attributes["truncated"] is True

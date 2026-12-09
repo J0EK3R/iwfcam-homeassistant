@@ -119,11 +119,11 @@ from .sdcard import (
     ir_with_schedule,
     is_guarded_command,
     is_reliable_control,
-    merge_sd_files,
     parse_control_datagram,
     parse_ir_schedule,
     parse_sd_chunk,
     parse_sd_config,
+    parse_sd_files,
     reliable_ack_id,
     with_changes,
 )
@@ -1103,20 +1103,22 @@ class IWFCamClient:
             request = build_guarded(session.id, CLASS_SD, SUB_SD_LIST)
             deadline = time.monotonic() + wait
             next_send = 0.0
-            partial: tuple[int, int] | None = None  # (entries, announced) of the best merge so far
+            partial: tuple[int, int] | None = None  # (entries, announced) of the best datagram so far
             while True:
                 if time.monotonic() >= next_send:
                     session.send(request)
                     next_send = time.monotonic() + LIST_RESEND
                 await asyncio.sleep(min(LIST_POLL, max(deadline - time.monotonic(), 0.0)))
-                # Look at everything that arrived: a long list comes in several packs, so the list is
-                # complete only when all announced entries are there.
-                payloads = [r.payload for r in collected if (r.cls, r.sub) == (CLASS_SD, SUB_SD_LIST) and r.payload]
-                if payloads:
-                    files, declared = merge_sd_files(payloads)
-                    partial = (len(files), declared)
-                    if len(files) >= declared:
-                        return files
+                # Every complete list datagram that arrived (a long list is ONE datagram in several
+                # reliable frames, re-sent until acknowledged): complete when it holds all the entries
+                # its header announces.
+                for rec in collected:
+                    if (rec.cls, rec.sub) == (CLASS_SD, SUB_SD_LIST) and rec.payload:
+                        files, declared = parse_sd_files(rec.payload)
+                        if len(files) >= declared:
+                            return files
+                        if partial is None or len(files) >= partial[0]:
+                            partial = (len(files), declared)
                 if time.monotonic() >= deadline:
                     break
             if partial is not None:

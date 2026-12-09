@@ -48,10 +48,12 @@ the status poll is not delayed by it.
 
 ## Recordings list and format result
 
-A long list arrives in several packs. The integration keeps collecting until every entry announced in the list header
-is there (packs are merged by recording name), so the `Recordings` count equals the announced count. If the camera
-delivers only part of the list within the time limit, the read fails (the sensor becomes unavailable) instead of
-showing a short list.
+A long list is ONE control datagram that the camera splits into reliable frames of at most 1032 payload bytes (a list of 67
+recordings is 8 frames, only 9 entries fit into the first one). Each frame has the channel (1 for the list), the message
+id and the fragment index in the pktid, its own length, the fragment count and the total length. The integration
+acknowledges every frame, collects the fragments of channel 1 per message id and takes the list when all fragments are
+there and add up to the total, so the `Recordings` count equals the announced count. If the datagram stays incomplete until the time limit, the read fails (the sensor becomes unavailable)
+instead of showing a short list.
 
 A list that only gets the camera's empty acknowledgement is an empty list when the card shows no used space. On a card
 with used space the missing list is an error: the `Recordings` sensor becomes unavailable instead of showing 0 (a clip

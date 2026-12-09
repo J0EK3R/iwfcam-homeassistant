@@ -30,7 +30,6 @@ from custom_components.iwfcam.protocol.sdcard import (
     ir_with_schedule,
     is_guarded_command,
     is_reliable_control,
-    merge_sd_files,
     parse_control_datagram,
     parse_ir_schedule,
     parse_sd_config,
@@ -50,12 +49,13 @@ from .sd_vectors import (
     FILE_LIST_PAYLOAD,
     FORMAT_RECORD,
     IR_RECORD,
+    LIST21_FRAME_0,
+    LIST21_FRAME_1,
+    LIST21_FRAME_2,
     LIST_FRAME_A,
     LIST_FRAME_B,
     LIST_FRAME_SINGLE,
-    LIST_PACK_1,
-    LIST_PACK_2,
-    LIST_PACK_3,
+    STREAM_FRAME_CHANNEL2,
 )
 
 ON, OFF = 19 * 60 + 15, 5 * 60 + 15  # the documented sample window 19:15 - 05:15
@@ -176,9 +176,12 @@ def test_reliable_lost_fragment_then_resend_with_new_id() -> None:
 
 def test_reliable_rejects_malformed_and_is_bounded() -> None:
     reasm = ReliableControlReassembler()
-    datagram = bytes(20) + bytes(10)
-    assert reasm.add(reliable_frame(1, bytes(0xD1A0 + 0x41), 0, 8), 0.0) is None  # oversize announcement
-    assert reasm.add(reliable_frame(2, datagram, 40, 48), 0.0) is None  # offset past the end
+    assert reasm.add(reliable_frame(1, bytes(0xD1A0 + 0x41), 0), 0.0) is None  # oversize announcement
+    assert reasm.add(reliable_frame(2, bytes(0), 0), 0.0) is None  # an empty datagram
+    assert reasm.add(reliable_frame(3, bytes(100), 0, channel=2), 0.0) is None  # the stream, not a control reply
+    bad = bytearray(reliable_frame(4, bytes(100), 0))
+    bad[0x20:0x24] = (99).to_bytes(4, "little")  # the lengths do not add up to the total
+    assert reasm.add(bytes(bad), 0.0) is None and len(reasm._pending) == 0
     assert reasm.add(b"2TEG" + bytes(40), 0.0) is None  # not a reliable control frame
     for i in range(100):
         reasm.add(reliable_frame(1000 + i, bytes(1000), 0, 20), float(i) / 1000)
@@ -315,16 +318,19 @@ def test_decode_status_record_sd_and_schedule() -> None:
     assert short.ir_mode is None and short.ir_words is None
 
 
-def test_merge_sd_files_packs() -> None:
-    packs = [LIST_PACK_1, LIST_PACK_2, LIST_PACK_3]  # header + 9, bare 9, header + 3 + pad
-    for order in (packs, packs[::-1], [LIST_PACK_2, LIST_PACK_1, LIST_PACK_3], packs + packs[::-1]):
-        files, declared = merge_sd_files(order)
-        assert declared == 21 and len(files) == 21
-        assert [f.start for f in files] == sorted(f.start for f in files)
-    files, declared = merge_sd_files([LIST_PACK_1, LIST_PACK_3])  # the middle pack is missing
-    assert (declared, len(files)) == (21, 12)
-    with pytest.raises(ShortPacketError):
-        merge_sd_files([LIST_PACK_2[:50]])
+def test_fragment_length_is_not_the_datagram_total() -> None:
+    """Regression of the "only 9 entries" bug: a list of 21 recordings is 3 fragments; the datagram is
+    complete only when all fragments are there (their lengths add up to the total), in any order."""
+    frames = [LIST21_FRAME_0, LIST21_FRAME_1, LIST21_FRAME_2]
+    for order in ((0, 1, 2), (2, 1, 0), (1, 0, 2), (0, 0, 1, 1, 2, 2, 0)):
+        reasm = ReliableControlReassembler()
+        got = [d for i in order if (d := reasm.add(frames[i], 0.0)) is not None]
+        assert len(got) == 1
+        files, declared = parse_sd_files(parse_control_datagram(got[0]).payload)
+        assert (declared, len(files)) == (21, 21)
+    reasm = ReliableControlReassembler()
+    assert reasm.add(frames[0], 0.0) is None and reasm.add(frames[1], 0.0) is None  # not after fragment 0
+    assert reasm.add(STREAM_FRAME_CHANNEL2, 0.0) is None and is_reliable_control(STREAM_FRAME_CHANNEL2)
 
 
 def test_record_schedule_encode_decode() -> None:
