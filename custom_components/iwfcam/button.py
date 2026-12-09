@@ -11,7 +11,7 @@ second one. Pressing twice restores the picture.
 
 from __future__ import annotations
 
-from homeassistant.components.button import ButtonEntity
+from homeassistant.components.button import ButtonDeviceClass, ButtonEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -40,6 +40,7 @@ async def async_setup_entry(
         [IWFCamFlashButton(entry.runtime_data.firmware), IWFCamDownloadFirmwareButton(entry.runtime_data.firmware)]
     )
     recordings = entry.runtime_data.recordings
+    async_add_entities([IWFCamRebootButton(coordinator)])
     async_add_entities(
         [
             IWFCamFormatSdButton(recordings, entry.runtime_data.status_coordinator),
@@ -94,6 +95,28 @@ class IWFCamMirrorButton(IWFCamToggleButton):
 
     def __init__(self, coordinator: IWFCamCoordinator) -> None:
         super().__init__(coordinator, "mirror_horizontal")
+
+
+class IWFCamRebootButton(IWFCamEntity, ButtonEntity):
+    """Restarts the camera (control class 0x50, sent twice).
+
+    The camera restarts and its session port changes; the integration searches again by itself, so
+    the entities are unavailable for a short time. No confirmation is needed, the camera recovers
+    on its own.
+    """
+
+    _attr_translation_key = "reboot"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_device_class = ButtonDeviceClass.RESTART
+
+    def __init__(self, coordinator: IWFCamCoordinator) -> None:
+        super().__init__(coordinator, "reboot")
+
+    async def async_press(self) -> None:
+        try:
+            await self.client.async_reboot()
+        except (CameraNotFoundError, LoginError, OSError, TimeoutError) as err:
+            raise HomeAssistantError(f"reboot failed: {err}") from err
 
 
 class IWFCamFlashButton(IWFCamFirmwareEntity, ButtonEntity):

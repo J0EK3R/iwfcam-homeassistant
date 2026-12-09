@@ -46,12 +46,12 @@ def test_german_and_english_have_the_same_keys() -> None:
 
 # Entities, exceptions and services of the SD card / night-vision feature that must be translated.
 _SD_ENTITIES = {
-    "button": ["format_sd_card", "refresh_recordings"],
+    "button": ["format_sd_card", "refresh_recordings", "reboot"],
     "sensor": ["sd_total", "sd_free", "sd_used_percent", "sd_resolution", "recordings"],
     "binary_sensor": ["sd_card_present", "recording"],
     "select": ["record_mode"],
     "switch": ["record_audio", "record_loop", "sd_format_armed", "ir_schedule"],
-    "time": ["ir_schedule_start", "ir_schedule_end"],
+    "time": ["ir_schedule_start", "ir_schedule_end", "record_schedule_start", "record_schedule_end"],
     "number": ["record_clip_minutes"],
 }
 _SD_EXCEPTIONS = [
@@ -78,6 +78,8 @@ def test_sd_card_strings_are_complete(path: Path) -> None:
         for key in keys:
             assert data["entity"][platform][key]["name"], f"{platform}.{key}"
     assert set(data["entity"]["select"]["record_mode"]["state"]) == {"off", "event", "schedule"}
+    mode = data["entity"]["select"]["record_mode"]
+    assert set(mode["state_attributes"]["help"]["state"]) == {"off", "event", "schedule"}
     for key in _SD_EXCEPTIONS:
         assert data["exceptions"][key]["message"], key
     assert "set_ir_schedule" not in data["services"] and "ir_schedule" not in data["entity"]["sensor"]
@@ -103,6 +105,8 @@ def test_unverified_writes_say_so(path: str, notice: str) -> None:
         ("switch", "ir_schedule"),
         ("time", "ir_schedule_start"),
         ("time", "ir_schedule_end"),
+        ("time", "record_schedule_start"),
+        ("time", "record_schedule_end"),
     )
     for platform, key in writes:
         assert notice in data["entity"][platform][key]["state_attributes"]["verification"]["state"]["unverified"]

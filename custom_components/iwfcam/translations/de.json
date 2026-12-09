@@ -165,6 +165,9 @@
       },
       "refresh_recordings": {
         "name": "Aufnahmen aktualisieren"
+      },
+      "reboot": {
+        "name": "Kamera neu starten"
       }
     },
     "sensor": {
@@ -318,7 +321,7 @@
         "name": "Aufnahmemodus",
         "state": {
           "off": "Aus",
-          "event": "Bei Ereignis",
+          "event": "Bei Bewegung",
           "schedule": "Nach Zeitplan"
         },
         "state_attributes": {
@@ -326,6 +329,14 @@
             "name": "Verifizierung",
             "state": {
               "unverified": "Aus statischer Analyse abgeleitet, nicht auf Hardware verifiziert."
+            }
+          },
+          "help": {
+            "name": "Bedeutung",
+            "state": {
+              "off": "Nimmt nicht auf.",
+              "event": "Nimmt auf, wenn die Kamera Bewegung oder einen Alarm erkennt.",
+              "schedule": "Nimmt nur im eingestellten Aufnahme-Zeitplan-Fenster auf (siehe Aufnahme-Zeitplan Start und Ende); ein ganztägiges Fenster bedeutet Daueraufnahme."
             }
           }
         }
@@ -350,6 +361,28 @@
       },
       "ir_schedule_end": {
         "name": "Nachtsicht-Zeitplan Ende",
+        "state_attributes": {
+          "verification": {
+            "name": "Verifizierung",
+            "state": {
+              "unverified": "Aus statischer Analyse abgeleitet, nicht auf Hardware verifiziert."
+            }
+          }
+        }
+      },
+      "record_schedule_start": {
+        "name": "Aufnahme-Zeitplan Start",
+        "state_attributes": {
+          "verification": {
+            "name": "Verifizierung",
+            "state": {
+              "unverified": "Aus statischer Analyse abgeleitet, nicht auf Hardware verifiziert."
+            }
+          }
+        }
+      },
+      "record_schedule_end": {
+        "name": "Aufnahme-Zeitplan Ende",
         "state_attributes": {
           "verification": {
             "name": "Verifizierung",

@@ -346,6 +346,7 @@ class FakeCam:
         self.sd_commands: list[tuple[int, int, bytes]] = []  # every class 0x0f / 0x13 sub 2 command received
         self.download_requests: list[tuple[str, int]] = []  # (name, offset) of every 0x0f / 6 received
         self._dropped: set[tuple[str, int]] = set()
+        self.reboots = 0  # reboot records (0x50 / 0) received
         self.format_count = 0  # format records (0x0f / 4) received
         self.list_ids: set[int] = set()  # low 16 bits of the list packet ids sent completely
         self.acked_ids: set[int] = set()  # frame ids the client acknowledged
@@ -485,6 +486,9 @@ class FakeCam:
             if rec.payload[:1] == b"\x01":
                 self.ota_urls.append(rec.payload[4:].split(b"\x00")[0].decode("ascii"))
             self._send_control(proto, 0x1A, 0, b"", RECORD_CONTROL_RESPONSE)
+            return
+        if rec.cls == 0x50 and rec.sub == 0 and not rec.payload:
+            self.reboots += 1  # the real camera restarts and answers nothing
             return
         if rec.cls == 0x0F:
             self._on_sd(proto, rec)

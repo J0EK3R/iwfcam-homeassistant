@@ -122,6 +122,7 @@ class CameraStatus:
     rec_clip_minutes: int | None = None
     rec_audio: bool | None = None
     rec_loop: bool | None = None  # overwrite the oldest recordings when full
+    rec_schedule: tuple[tuple[int, int, int], ...] | None = None  # record schedule, 7 days x 3 words
     # Night-vision schedule (class 0x13 / sub 1, 40 byte record): mode and the three mask words.
     ir_mode: int | None = None
     ir_words: tuple[int, int, int] | None = None
@@ -261,6 +262,7 @@ def _sd_status(cfg: SdConfig) -> CameraStatus:
         rec_clip_minutes=cfg.rec_long,
         rec_audio=cfg.voice,
         rec_loop=cfg.loop,
+        rec_schedule=cfg.schedule,
     )
 
 

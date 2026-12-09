@@ -117,6 +117,7 @@ class SdConfig:
     loop: bool  # overwrite the oldest recordings when full
     size_raw: int  # capacity in MiB as a signed value; 0 = no card; negative = sentinel
     free_raw: int  # free space in MiB
+    schedule: tuple[tuple[int, int, int], ...]  # record schedule: 7 days x 3 words of a 96 slot mask
     raw: bytes = field(repr=False)
 
     @property
@@ -147,6 +148,7 @@ def parse_sd_config(payload: bytes) -> SdConfig:
     width, height = struct.unpack_from("<HH", payload, _OFF_SIZE_WH)
     (rec_long,) = struct.unpack_from("<I", payload, _OFF_LONG)
     size, free = struct.unpack_from("<ii", payload, _OFF_CAPACITY)
+    words = struct.unpack_from("<21I", payload, _OFF_SCHEDULE)
     return SdConfig(
         rec_status=status,
         rec_mode=mode,
@@ -157,6 +159,7 @@ def parse_sd_config(payload: bytes) -> SdConfig:
         loop=payload[_OFF_LOOP] != 0,
         size_raw=size,
         free_raw=free,
+        schedule=tuple(tuple(words[d * 3 : d * 3 + 3]) for d in range(7)),
         raw=bytes(payload[:SD_CONFIG_LEN]),
     )
 
@@ -169,11 +172,20 @@ class SdMutation:
     voice: bool | None = None
     loop: bool | None = None
     clip_minutes: int | None = None
+    # The record schedule block (7 days x 3 words); the write is derived from static analysis and
+    # unverified on real hardware.
+    schedule: tuple[tuple[int, int, int], ...] | None = None
 
     @property
     def empty(self) -> bool:
         """True when nothing is to be changed."""
-        return self.rec_mode is None and self.voice is None and self.loop is None and self.clip_minutes is None
+        return (
+            self.rec_mode is None
+            and self.voice is None
+            and self.loop is None
+            and self.clip_minutes is None
+            and self.schedule is None
+        )
 
     def validate(self) -> None:
         """Raise :class:`SdValueError` for a value outside mode 0..2 / clip 1..30 minutes."""
@@ -181,6 +193,8 @@ class SdMutation:
             raise SdValueError(f"recording mode {self.rec_mode} is not in 0..2")
         if self.clip_minutes is not None and not MIN_CLIP_MINUTES <= self.clip_minutes <= MAX_CLIP_MINUTES:
             raise SdValueError(f"clip length {self.clip_minutes} is not in {MIN_CLIP_MINUTES}..{MAX_CLIP_MINUTES}")
+        if self.schedule is not None and (len(self.schedule) != 7 or any(len(day) != 3 for day in self.schedule)):
+            raise SdValueError("the record schedule needs 7 days of 3 words")
 
     def matches(self, cfg: SdConfig) -> bool:
         """True when ``cfg`` (a read-back) carries every changed value."""
@@ -189,15 +203,16 @@ class SdMutation:
             and (self.voice is None or self.voice == cfg.voice)
             and (self.loop is None or self.loop == cfg.loop)
             and (self.clip_minutes is None or self.clip_minutes == cfg.rec_long)
+            and (self.schedule is None or self.schedule == cfg.schedule)
         )
 
 
 def with_changes(cfg: SdConfig, change: SdMutation) -> bytes:
     """The 120 byte payload of a settings write.
 
-    A copy of the record the camera reported with ONLY the four settings fields (mode @0x08,
-    clip @0x10, audio @0x14, loop @0x15) replaced; status fields, resolution and the record
-    time-slot schedule are echoed unchanged. A record whose capacity is a negative sentinel is
+    A copy of the record the camera reported with ONLY the settings fields named by ``change``
+    (mode @0x08, clip @0x10, audio @0x14, loop @0x15, the schedule block @0x1c..0x6f) replaced;
+    status fields and the resolution are echoed unchanged. A record whose capacity is a negative sentinel is
     refused (:class:`SdNoCardError`): the camera is not in a plain state.
     """
     change.validate()
@@ -212,7 +227,34 @@ def with_changes(cfg: SdConfig, change: SdMutation) -> bytes:
         out[_OFF_VOICE] = int(change.voice)
     if change.loop is not None:
         out[_OFF_LOOP] = int(change.loop)
+    if change.schedule is not None:
+        struct.pack_into("<21I", out, _OFF_SCHEDULE, *(w for day in change.schedule for w in day))
     return bytes(out)
+
+
+# ----------------------------------------------------------- record schedule window
+
+
+def encode_rec_window(on_min: int, off_min: int) -> tuple[int, int, int]:
+    """The mask of ONE day for a record window: like :func:`encode_ir_window`, except that 00:00 to
+    00:00 means the whole day (continuous recording, every slot set). Other equal times are refused."""
+    if on_min == 0 and off_min == 0:
+        return 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF
+    return encode_ir_window(on_min, off_min)
+
+
+def rec_schedule_all_days(day: tuple[int, int, int]) -> tuple[tuple[int, int, int], ...]:
+    """The record schedule block with the same day mask on all 7 days."""
+    return (day,) * 7
+
+
+def rec_window(schedule: tuple[tuple[int, int, int], ...]) -> IrWindow | None:
+    """The window of a record schedule when all 7 days are the same single window (the whole day is
+    00:00-00:00); None for a schedule that differs between days or is not one window."""
+    if len(schedule) != 7 or any(day != schedule[0] for day in schedule):
+        return None
+    windows = decode_ir_windows(schedule[0])
+    return windows[0] if len(windows) == 1 else None
 
 
 # ------------------------------------------------------------------ recordings list
@@ -586,14 +628,22 @@ def ir_with_schedule(current: IrSchedule, mode: int, words: tuple[int, int, int]
 RAW_SD_READS: frozenset[int] = frozenset({SUB_SD_READ, SUB_SD_LIST})
 
 
+CLASS_REBOOT = 0x50  # device reboot: sub 0, empty payload (only the reboot button sends it)
+SUB_REBOOT = 0
+
+
 def is_guarded_command(cls: int, sub: int) -> bool:
     """True for commands the raw command path must refuse (an allow-list, not a deny-list).
 
     Of class 0x0f only the reads 0 (status) and 2 (list) pass; every other sub (settings write,
     playback / delete, format, download, thumbnail, frames and anything unknown) is refused, as is
-    the IR schedule write 0x13/2. The settings read 0x13/1 stays available.
+    the IR schedule write 0x13/2 and the reboot class 0x50. The settings read 0x13/1 stays available.
     """
-    return (cls == CLASS_SD and sub not in RAW_SD_READS) or (cls, sub) == (CLASS_IR, SUB_IR_SET)
+    return (
+        (cls == CLASS_SD and sub not in RAW_SD_READS)
+        or (cls, sub) == (CLASS_IR, SUB_IR_SET)
+        or cls == CLASS_REBOOT
+    )
 
 
 # --- recording download (class 0x0f sub 6 -> sub 7) ------------------------------------------
@@ -649,6 +699,8 @@ def build_guarded(session: int, cls: int, sub: int, payload: bytes = b"", *, con
     elif cls == CLASS_SD and sub == SUB_SD_FORMAT:
         if not payload and not confirm_erase:
             raise SdNotAllowedError("formatting needs an explicit confirmation")
+        allowed = not payload
+    elif cls == CLASS_REBOOT and sub == SUB_REBOOT:
         allowed = not payload
     elif cls == CLASS_SD and sub == SUB_SD_DOWNLOAD:
         allowed = len(payload) == DOWNLOAD_REQUEST_LEN

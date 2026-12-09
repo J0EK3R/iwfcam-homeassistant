@@ -44,8 +44,6 @@ class IWFCamRecordModeSelect(IWFCamStatusEntity, SelectEntity):
     _attr_translation_key = "record_mode"
     _attr_entity_category = EntityCategory.CONFIG
     _attr_options = list(REC_MODE_NAMES)
-    # Shown in the attributes (translated): the write is not verified on real hardware yet.
-    _attr_extra_state_attributes = {"verification": "unverified"}
 
     def __init__(self, coordinator: IWFCamStatusCoordinator) -> None:
         super().__init__(coordinator, "record_mode")
@@ -59,6 +57,16 @@ class IWFCamRecordModeSelect(IWFCamStatusEntity, SelectEntity):
         """The mode the camera reported last."""
         mode = self._status_value()
         return None if mode is None else REC_MODE_NAMES[mode]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str]:
+        """``verification`` (the write is unverified) and ``help``: the current mode as a key whose
+        translation explains what the mode does."""
+        mode = self._status_value()
+        attrs = {"verification": "unverified"}
+        if mode is not None:
+            attrs["help"] = REC_MODE_NAMES[mode]
+        return attrs
 
     async def async_select_option(self, option: str) -> None:
         """Write the mode (read-modify-write) and require the camera to report it."""

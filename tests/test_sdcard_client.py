@@ -19,7 +19,14 @@ from custom_components.iwfcam.protocol import (
     SettingNotAcknowledged,
 )
 from custom_components.iwfcam.protocol import client as client_mod
-from custom_components.iwfcam.protocol.sdcard import SdNotAllowedError, build_sd_download, parse_sd_chunk, verify_avi
+from custom_components.iwfcam.protocol.sdcard import (
+    SdNotAllowedError,
+    build_sd_download,
+    encode_rec_window,
+    parse_sd_chunk,
+    rec_schedule_all_days,
+    verify_avi,
+)
 
 from .fakecam import SAMPLE_FILES, FakeCam, FakeCamConfig, fake_file
 
@@ -376,3 +383,28 @@ def test_chunk_and_request_encoding() -> None:
     assert parse_sd_chunk(chunk[:0x6B], "a.avi") is None  # shorter than the header
     assert parse_sd_chunk(chunk[:0x6C] + b"", "a.avi") is None  # len says 3, no data
     assert verify_avi(fake_file("a.avi", 100)) and not verify_avi(b"RIFF....WAVE")
+
+
+async def test_record_schedule_write_is_read_modify_write(make_cam) -> None:
+    fake = await make_cam()
+    schedule = rec_schedule_all_days(encode_rec_window(19 * 60, 7 * 60))
+    change = SdMutation(schedule=schedule)
+    observed = await _client(fake).async_set_sd_config(change)
+    assert change.matches(observed) and observed.schedule == schedule
+    assert (fake.sd_mode, fake.sd_clip, fake.sd_voice, fake.sd_loop) == (2, 3, True, True)  # the rest is echoed
+    assert fake.sd_schedule == tuple(w for day in schedule for w in day)
+    assert _count(fake, 0x0F, 1) == 1
+
+
+async def test_record_schedule_revert_is_not_confirmed(make_cam) -> None:
+    fake = await make_cam(sd_revert=True)
+    change = SdMutation(schedule=rec_schedule_all_days(encode_rec_window(60, 120)))
+    assert not change.matches(await _client(fake).async_set_sd_config(change))
+
+
+async def test_reboot_sends_class_0x50_twice_and_releases_the_session(make_cam) -> None:
+    fake = await make_cam()
+    client = _client(fake)
+    await client.async_reboot()
+    assert fake.reboots == 2 and not client.connected and client.camera_info is None
+    assert fake.raw_commands == [] and not fake.forbidden

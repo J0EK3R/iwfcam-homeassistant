@@ -8,6 +8,7 @@ from custom_components.iwfcam.protocol.control import ControlRecord, parse_contr
 from custom_components.iwfcam.protocol.packet import RECORD_CONTROL, ShortPacketError
 from custom_components.iwfcam.protocol.sdcard import (
     CLASS_IR,
+    CLASS_REBOOT,
     CLASS_SD,
     SUB_IR_SET,
     SUB_SD_FORMAT,
@@ -25,6 +26,7 @@ from custom_components.iwfcam.protocol.sdcard import (
     current_ir_window,
     decode_ir_windows,
     encode_ir_window,
+    encode_rec_window,
     ir_with_schedule,
     is_guarded_command,
     is_reliable_control,
@@ -33,6 +35,8 @@ from custom_components.iwfcam.protocol.sdcard import (
     parse_ir_schedule,
     parse_sd_config,
     parse_sd_files,
+    rec_schedule_all_days,
+    rec_window,
     reliable_ack_id,
     round_to_slot,
     with_changes,
@@ -321,3 +325,41 @@ def test_merge_sd_files_packs() -> None:
     assert (declared, len(files)) == (21, 12)
     with pytest.raises(ShortPacketError):
         merge_sd_files([LIST_PACK_2[:50]])
+
+
+def test_record_schedule_encode_decode() -> None:
+    assert encode_rec_window(0, 0) == (0xFFFFFFFF,) * 3  # 00:00-00:00 = the whole day
+    with pytest.raises(SdValueError):
+        encode_rec_window(8 * 60, 8 * 60)
+    with pytest.raises(SdValueError):
+        encode_rec_window(7, 60)
+    day = encode_rec_window(19 * 60, 7 * 60)
+    window = rec_window(rec_schedule_all_days(day))
+    assert (window.on_min, window.off_min, window.text) == (19 * 60, 7 * 60, "19:00-07:00")
+    assert rec_window(rec_schedule_all_days((0xFFFFFFFF,) * 3)).text == "00:00-00:00"  # continuous
+    assert rec_window(rec_schedule_all_days((0, 0, 0))) is None  # no slot at all
+    assert rec_window((day,) * 6 + ((0xFFFFFFFF,) * 3,)) is None  # the days differ
+    assert rec_window(rec_schedule_all_days((0x0F, 0xF0, 0))) is None  # two windows
+
+
+def test_record_schedule_write_touches_only_the_schedule_block() -> None:
+    cfg = parse_sd_config(CONFIG_CARD_RECORDING)
+    schedule = rec_schedule_all_days(encode_rec_window(8 * 60, 17 * 60))
+    out = with_changes(cfg, SdMutation(schedule=schedule))
+    assert [i for i in range(120) if out[i] != CONFIG_CARD_RECORDING[i] and not 0x1C <= i < 0x70] == []
+    parsed = parse_sd_config(out)
+    assert parsed.schedule == schedule and SdMutation(schedule=schedule).matches(parsed)
+    assert not SdMutation(schedule=schedule).matches(cfg)
+    with pytest.raises(SdValueError):
+        SdMutation(schedule=schedule[:6]).validate()
+    assert not SdMutation(schedule=schedule).empty and SdMutation().empty
+
+
+def test_reboot_record_and_guards() -> None:
+    record = build_guarded(1, CLASS_REBOOT, 0)
+    assert record == bytes.fromhex("32544547" "0100" "1400" "01000000" "50000000" "00000000" "00000000" "00000000")
+    with pytest.raises(SdNotAllowedError):
+        build_guarded(1, CLASS_REBOOT, 0, b"\x00")
+    with pytest.raises(SdNotAllowedError):
+        build_guarded(1, CLASS_REBOOT, 1)
+    assert all(is_guarded_command(CLASS_REBOOT, sub) for sub in range(17))  # never through the raw path

@@ -165,6 +165,9 @@
       },
       "refresh_recordings": {
         "name": "Refresh recordings"
+      },
+      "reboot": {
+        "name": "Reboot camera"
       }
     },
     "sensor": {
@@ -318,14 +321,22 @@
         "name": "Recording mode",
         "state": {
           "off": "Off",
-          "event": "On event",
-          "schedule": "Scheduled"
+          "event": "On motion",
+          "schedule": "On schedule"
         },
         "state_attributes": {
           "verification": {
             "name": "Verification",
             "state": {
               "unverified": "Derived from static analysis, not verified on hardware."
+            }
+          },
+          "help": {
+            "name": "Meaning",
+            "state": {
+              "off": "Does not record.",
+              "event": "Records when the camera detects motion or an alarm.",
+              "schedule": "Records only inside the recording schedule window (see Recording schedule start and end); a window around the clock means continuous recording."
             }
           }
         }
@@ -350,6 +361,28 @@
       },
       "ir_schedule_end": {
         "name": "Night vision schedule end",
+        "state_attributes": {
+          "verification": {
+            "name": "Verification",
+            "state": {
+              "unverified": "Derived from static analysis, not verified on hardware."
+            }
+          }
+        }
+      },
+      "record_schedule_start": {
+        "name": "Recording schedule start",
+        "state_attributes": {
+          "verification": {
+            "name": "Verification",
+            "state": {
+              "unverified": "Derived from static analysis, not verified on hardware."
+            }
+          }
+        }
+      },
+      "record_schedule_end": {
+        "name": "Recording schedule end",
         "state_attributes": {
           "verification": {
             "name": "Verification",

@@ -17,7 +17,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, async_
 from custom_components.iwfcam.const import DOMAIN, FORMAT_ARM_SECONDS
 from custom_components.iwfcam.diagnostics import async_get_config_entry_diagnostics
 from custom_components.iwfcam.protocol import client as client_mod
-from custom_components.iwfcam.protocol.sdcard import encode_ir_window
+from custom_components.iwfcam.protocol.sdcard import encode_ir_window, encode_rec_window
 
 from .fakecam import SAMPLE_FILES, FakeCam, FakeCamConfig
 from .test_integration import _entry, _patched, _setup
@@ -425,3 +425,88 @@ async def test_recordings_sensor_shows_every_announced_entry(hass: HomeAssistant
         recordings = _state(hass, "sensor", "recordings")
         assert recordings.state == "21"  # the announced count, not the first pack
         assert len(recordings.attributes["recordings"]) == 20 and recordings.attributes["truncated"] is True
+
+
+# ------------------------------------------------------- recording mode and schedule
+
+
+def _rec_times(hass: HomeAssistant) -> tuple[str, str]:
+    return _state(hass, "time", "record_schedule_start").state, _state(hass, "time", "record_schedule_end").state
+
+
+async def test_record_mode_has_clear_labels_and_help(hass: HomeAssistant) -> None:
+    async with _camera(hass):
+        mode = _state(hass, "select", "record_mode")
+        assert mode.attributes["options"] == ["off", "event", "schedule"] and mode.state == "schedule"
+        assert mode.attributes["help"] == "schedule" and mode.attributes["verification"] == "unverified"
+        await _call(hass, "select", "select_option", "record_mode", option="event")
+        assert _state(hass, "select", "record_mode").attributes["help"] == "event"
+
+
+async def test_record_schedule_all_on_is_continuous_recording(hass: HomeAssistant) -> None:
+    async with _camera(hass):  # the camera's default: every slot of every day set
+        assert _rec_times(hass) == ("00:00:00", "00:00:00")
+        for key in ("record_schedule_start", "record_schedule_end"):
+            assert _state(hass, "time", key).attributes["verification"] == "unverified"
+
+
+async def test_setting_the_record_window_writes_all_seven_days(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (fake, _entry_):
+        await _call(hass, "time", "set_value", "record_schedule_start", time="19:07:00")  # rounds to 19:00
+        assert _rec_times(hass) == ("19:00:00", "00:00:00")  # the end stayed at midnight: 19:00 to 24:00
+        await _call(hass, "time", "set_value", "record_schedule_end", time="07:00:00")
+        assert _rec_times(hass) == ("19:00:00", "07:00:00")
+        day = encode_rec_window(19 * 60, 7 * 60)
+        assert fake.sd_schedule == day * 7
+        assert (fake.sd_mode, fake.sd_clip, fake.sd_voice, fake.sd_loop) == (2, 3, True, True)
+        # Back to continuous recording: 00:00 - 00:00.
+        await _call(hass, "time", "set_value", "record_schedule_start", time="00:00:00")
+        await _call(hass, "time", "set_value", "record_schedule_end", time="00:00:00")
+        assert fake.sd_schedule == (0xFFFFFFFF,) * 21 and _rec_times(hass) == ("00:00:00", "00:00:00")
+
+
+async def test_record_window_with_differing_days_keeps_the_last_times(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (fake, entry):
+        await _call(hass, "time", "set_value", "record_schedule_start", time="08:00:00")
+        await _call(hass, "time", "set_value", "record_schedule_end", time="17:00:00")
+        fake.sd_schedule = fake.sd_schedule[:18] + (0, 0, 0)  # the last day was changed in the app
+        await entry.runtime_data.status_coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert _rec_times(hass) == ("08:00:00", "17:00:00")  # the last window seen, not made up
+
+
+async def test_record_window_equal_times_and_revert(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (fake, _entry_):
+        await _call(hass, "time", "set_value", "record_schedule_start", time="08:00:00")
+        before = [c for c in fake.sd_commands if c[1] == 1]
+        with pytest.raises(ServiceValidationError):
+            await _call(hass, "time", "set_value", "record_schedule_end", time="08:05:00")  # rounds to 08:00
+        assert [c for c in fake.sd_commands if c[1] == 1] == before  # nothing was sent
+    async with _camera(hass, sd_revert=True):
+        with pytest.raises(HomeAssistantError) as err:
+            await _call(hass, "time", "set_value", "record_schedule_start", time="08:00:00")
+        assert err.value.translation_key == "setting_not_confirmed"
+
+
+# ---------------------------------------------------------------------- reboot
+
+
+async def test_reboot_button_sends_class_0x50_twice(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (fake, _entry_):
+        await _call(hass, "button", "press", "reboot")
+        assert fake.reboots == 2
+        assert _state(hass, "button", "reboot").attributes["device_class"] == "restart"
+
+
+async def test_the_raw_service_refuses_the_reboot_class(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (fake, entry):
+        for sub in (0, 1):
+            with pytest.raises(ServiceValidationError) as err:
+                await hass.services.async_call(
+                    DOMAIN,
+                    "send_raw_command",
+                    {"config_entry_id": entry.entry_id, "command_class": 0x50, "sub_command": sub},
+                    blocking=True,
+                )
+            assert err.value.translation_key == "guarded_command"
+        assert fake.reboots == 0

@@ -97,8 +97,10 @@ from .password import (
 )
 from .sdcard import (
     CLASS_IR,
+    CLASS_REBOOT,
     CLASS_SD,
     SUB_IR_SET,
+    SUB_REBOOT,
     SUB_SD_CHUNK,
     SUB_SD_FORMAT,
     SUB_SD_LIST,
@@ -196,6 +198,7 @@ LIST_POLL = 0.1  # how often the received packs of the list are looked at
 SD_READ_WAIT = 3.0  # how long an explicit read of the SD record is awaited
 SD_VERIFY_WAIT = 1.5  # how long the camera's re-sent record is awaited after a write
 SD_SETTLE = 0.3  # pause before the second read-back
+REBOOT_GAP = 0.2  # the reboot record is sent twice, this far apart
 FORMAT_GAP = 0.1  # the format record is sent twice, this far apart
 FORMAT_POLL_TIMEOUT = 15.0  # how long the card is polled for "all space free" after a format
 FORMAT_POLL_INTERVAL = 0.5
@@ -1129,6 +1132,22 @@ class IWFCamClient:
                     raise SdListError("the card holds data but no list arrived")
                 return []
             raise SdListError("camera did not deliver the recordings list")
+
+    async def async_reboot(self) -> None:
+        """Restart the camera (class 0x50 / sub 0, empty), sent twice 200 ms apart; no answer comes.
+
+        The camera restarts and its UDP session port changes: the session is closed here and the next
+        use searches again. Rebooting is harmless, the camera recovers on its own.
+        """
+        async with self._write_lock:
+            session = await self._async_session()
+            request = build_guarded(session.id, CLASS_REBOOT, SUB_REBOOT)
+            self._log_control("tx", parse_control(RECORD_CONTROL, request))
+            session.send(request)
+            await asyncio.sleep(REBOOT_GAP)
+            session.send(request)
+            await self.async_close()  # the session is gone with the reboot
+            self.camera_info = None  # the port will be a new one: search again
 
     @property
     def transfer_active(self) -> bool:
