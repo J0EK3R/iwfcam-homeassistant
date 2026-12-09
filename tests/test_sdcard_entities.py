@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
@@ -22,6 +23,10 @@ from .test_integration import _entry, _patched, _setup
 
 UID = "BH1-FAKE-0001"
 SAMPLE_IR = (0x001FFFFF, 0, 0xFFFFE000)  # ON 19:15 -> OFF 05:15
+
+
+# Raw commands that must be refused: every class 0x0f sub except the reads 0 and 2, and 0x13 / 2.
+REFUSED_RAW = [(0x0F, sub) for sub in (1, 3, 4, 5, 6, 7, 8, 9)] + [(0x13, 2)]
 
 
 @pytest.fixture(autouse=True)
@@ -331,7 +336,7 @@ async def test_there_is_no_format_service(hass: HomeAssistant) -> None:
 # --------------------------------------------------------------------- raw guard
 
 
-@pytest.mark.parametrize("cls_sub", [(0x0F, 1), (0x0F, 3), (0x0F, 4), (0x0F, 6), (0x0F, 8), (0x13, 2)])
+@pytest.mark.parametrize("cls_sub", REFUSED_RAW)
 async def test_raw_service_refuses_guarded_commands(hass: HomeAssistant, cls_sub: tuple[int, int]) -> None:
     async with _camera(hass) as (fake, entry):
         logins, sent = fake.logins, list(fake.sd_commands)
@@ -368,3 +373,21 @@ async def test_diagnostics_hold_numbers_but_no_file_names(hass: HomeAssistant) -
         assert data["recordings"]["count"] == 6
         assert "2026-12-09_08" not in repr(data["status"]) + repr(data["recordings"])
         assert not [e for e in data["control_log"] if e["class"] == "0xf" and e["sub"] == "0x2" and e["payload_hex"]]
+
+
+async def test_lost_list_leaves_the_recordings_sensor_unavailable_and_setup_is_not_held_up(hass: HomeAssistant) -> None:
+    fake = FakeCam(FakeCamConfig(push_period=0.1, sd_enabled=True, sd_list_no_data=True))
+    await fake.start()
+    entry = _entry()
+    try:
+        with _patched({UID: fake}):
+            entry.add_to_hass(hass)
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            # The first list read runs in the background: the entry is loaded before it ended.
+            assert entry.state is ConfigEntryState.LOADED
+            await hass.async_block_till_done()
+            assert _state(hass, "sensor", "recordings").state == "unavailable"  # not "0"
+            assert _state(hass, "sensor", "sd_total").state == "30434"
+            await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()

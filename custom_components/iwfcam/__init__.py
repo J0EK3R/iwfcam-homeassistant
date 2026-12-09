@@ -276,8 +276,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
     # Recordings of the SD card: only read when the camera reported a card state (a camera without
     # SD support is never asked), so the setup is not held up by a list that cannot come.
     recordings = IWFCamRecordingsCoordinator(hass, entry, client)
-    if status_coordinator.data is not None and status_coordinator.data.sd_total_mib is not None:
-        await recordings.async_refresh()
+    read_recordings = status_coordinator.data is not None and status_coordinator.data.sd_total_mib is not None
     # Installed vs latest official firmware; an unreachable update service is no error.
     firmware = IWFCamFirmwareCoordinator(hass, entry, client, coordinator)
     await firmware.async_refresh()
@@ -303,6 +302,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
             await async_release_server(hass)
         raise
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    if read_recordings:
+        # In the background: a camera that never delivers the list must not delay the setup.
+        entry.async_create_task(hass, recordings.async_refresh(), "iwfcam first recordings read")
     return True
 
 

@@ -21,6 +21,9 @@ from custom_components.iwfcam.protocol.sdcard import SdNotAllowedError
 
 from .fakecam import FakeCam, FakeCamConfig
 
+# Raw commands that must be refused: every class 0x0f sub except the reads 0 and 2, and 0x13 / 2.
+REFUSED_RAW = [(0x0F, sub) for sub in (1, 3, 4, 5, 6, 7, 8, 9)] + [(0x13, 2)]
+
 
 async def _start(**cfg) -> FakeCam:
     fake = FakeCam(FakeCamConfig(sd_enabled=True, **cfg))
@@ -239,7 +242,7 @@ async def test_set_ir_schedule_not_acknowledged(make_cam) -> None:
 # ------------------------------------------------------------------- raw command
 
 
-@pytest.mark.parametrize("cls_sub", [(0x0F, 1), (0x0F, 3), (0x0F, 4), (0x0F, 6), (0x0F, 8), (0x13, 2)])
+@pytest.mark.parametrize("cls_sub", REFUSED_RAW)
 async def test_raw_command_refuses_guarded(make_cam, cls_sub: tuple[int, int]) -> None:
     fake = await make_cam()
     with pytest.raises(ValueError, match="guarded"):
@@ -255,3 +258,14 @@ async def test_raw_command_still_reads(make_cam) -> None:
         assert any(r.payload and len(r.payload) == 120 for r in records)
     finally:
         await client.async_close()
+
+
+async def test_lost_list_on_a_card_with_data_is_an_error_not_zero(make_cam) -> None:
+    fake = await make_cam(sd_list_no_data=True)  # 1119 MiB used, but only the empty acknowledgement comes
+    with pytest.raises(SdListError):
+        await _client(fake).async_list_sd_files(wait=0.8)
+
+
+async def test_empty_card_without_list_is_an_empty_list(make_cam) -> None:
+    fake = await make_cam(sd_list_no_data=True, sd_free=30434)  # nothing used: the empty list is genuine
+    assert await _client(fake).async_list_sd_files(wait=0.8) == []

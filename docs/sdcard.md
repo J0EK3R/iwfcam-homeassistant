@@ -43,6 +43,15 @@ A camera that has no card reports `0 / 0`: the capacity sensors become unavailab
 `Recordings` is 0. A camera that does not answer the SD record at all keeps these entities unavailable; the rest of
 the status poll is not delayed by it.
 
+## Recordings list and format result
+
+A list that only gets the camera's empty acknowledgement is an empty list when the card shows no used space. On a card
+with used space the missing list is an error: the `Recordings` sensor becomes unavailable instead of showing 0 (a clip
+that is being written already counts as used space).
+
+After a format the integration checks that the card reports all space free (free space equals capacity). On a card that
+was already empty this holds at once, so it shows the card state, not that data was erased.
+
 ## Services
 
 - `iwfcam.list_recordings` (`config_entry_id`): reads the list and returns **all** recordings (`count`,
@@ -53,7 +62,7 @@ the status poll is not delayed by it.
   hardware.**
 
 There is deliberately no format service: service data would bypass the visible confirmation. The generic
-`iwfcam.send_raw_command` service refuses the class 0x0f sub commands 1, 3, 4, 6 and 8 and class 0x13 sub 2, so the
+`iwfcam.send_raw_command` service refuses every class 0x0f sub command except the reads 0 and 2 (an allow-list) and class 0x13 sub 2, so the
 dedicated entities and services are the only way to change the card or the schedule.
 
 ## Format safety

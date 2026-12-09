@@ -257,6 +257,7 @@ class FakeCamConfig:
     sd_dup: bool = False  # send every list frame twice with the same packet id
     sd_drop_first: bool = False  # lose the last fragment of the first list transmission
     sd_format_delay: float = 0.0  # seconds until a format wipes the card
+    sd_list_no_data: bool = False  # answer a list request only with the empty acknowledgement
     sd_revert: bool = False  # accept SD / IR writes (and push the old values) without applying them
     sd_no_ack: bool = False  # never answer an SD or IR write
     ir_mode: int = 0  # night-vision schedule of the camera
@@ -624,7 +625,7 @@ class FakeCam:
             self._send_sd_config(proto)  # the camera re-sends sub 0 after a set
         elif rec.sub == 2:
             self._send_control(proto, 0x0F, 2, b"", RECORD_CONTROL_RESPONSE)
-            if self.sd_size > 0:
+            if self.sd_size > 0 and not self.cfg.sd_list_no_data:
                 body = sd_list_payload(self.sd_files)
                 datagram = struct.pack("<5I", 2, 0x0F, 2, len(body), 0) + body
                 self._tasks.append(asyncio.get_running_loop().create_task(self._send_list(proto, datagram)))

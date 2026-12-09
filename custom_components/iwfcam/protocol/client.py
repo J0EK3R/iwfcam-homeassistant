@@ -1074,7 +1074,8 @@ class IWFCamClient:
 
         The request is repeated every 0.5 s until a complete reply arrived; the camera delivers it
         in reliable frames that the session acknowledges and reassembles. A camera that only
-        answers with the empty acknowledgement has no recordings: an empty list. Raises
+        answers with the empty acknowledgement has no recordings (an empty list) when the card shows no
+        used space; on a card with used space that is an error. Raises
         :class:`SdListError` when nothing usable arrived within ``wait`` seconds.
         """
         async with self._sd_session() as (session, collected):
@@ -1096,7 +1097,15 @@ class IWFCamClient:
                 if time.monotonic() >= deadline:
                     break
             if any((r.cls, r.sub) == (CLASS_SD, SUB_SD_LIST) for r in collected):
-                return []  # only the empty acknowledgement: no closed recording on the card
+                # Only the empty acknowledgement arrived. That is an empty list only when the card
+                # shows no used space; otherwise a lost list would look like "0 recordings".
+                try:
+                    card = await self._read_sd_record(session, collected, SD_READ_WAIT)
+                except SettingNotAcknowledged as err:
+                    raise SdListError("no list arrived and the card state is unknown") from err
+                if card.card_present and card.total_mib > card.free_mib:
+                    raise SdListError("the card holds data but no list arrived")
+                return []
             raise SdListError("camera did not deliver the recordings list")
 
     async def async_set_sd_config(self, change: SdMutation) -> SdConfig:

@@ -271,7 +271,7 @@ def test_guarded_gate_enumeration() -> None:
 
 
 def test_is_guarded_command() -> None:
-    guarded = {(0x0F, 1), (0x0F, 3), (0x0F, 4), (0x0F, 6), (0x0F, 8), (0x13, 2)}
+    guarded = {(0x0F, sub) for sub in range(1, 17) if sub != 2} | {(0x13, 2)}  # allow-list: only 0x0f/0 and 0x0f/2
     for cls in (0x0F, 0x13, 0x22):
         for sub in range(17):
             assert is_guarded_command(cls, sub) == ((cls, sub) in guarded)

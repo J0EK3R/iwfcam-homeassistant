@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+import custom_components.iwfcam  # noqa: F401  (the autouse fixtures of conftest.py need it loaded)
+
 _DIR = Path(__file__).parent.parent / "custom_components" / "iwfcam"
 _FILES = [_DIR / "strings.json", *sorted((_DIR / "translations").glob("*.json"))]
 

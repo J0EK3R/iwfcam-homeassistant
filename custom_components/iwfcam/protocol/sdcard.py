@@ -37,7 +37,7 @@ SUB_SD_FORMAT = 4  # format the card (empty payload)
 SD_CONFIG_LEN = 120
 _FILE_HEADER_LEN = 12
 _FILE_ENTRY_LEN = 108
-MAX_SD_FILES = 5000  # the camera's own cap
+MAX_SD_FILES = 5000  # upper bound on the entries accepted from one list
 _NAME_FIELD = 0x24  # name field length inside an entry
 _NAME_PRINTABLE = 0x22  # leading name bytes that must be printable
 
@@ -252,7 +252,7 @@ def _c_string(data: bytes) -> str:
 
 
 def _printable_name(entry: bytes) -> bool:
-    """True for a non-empty entry name whose leading bytes are printable (the camera's own check)."""
+    """True for a non-empty entry name whose leading bytes are printable (garbage names are padding)."""
     if entry[0] == 0:
         return False
     for b in entry[:_NAME_PRINTABLE]:
@@ -522,20 +522,18 @@ def ir_with_schedule(current: IrSchedule, mode: int, words: tuple[int, int, int]
 
 # ------------------------------------------------------------------- the guarded gate
 
-# Commands only the dedicated, guarded entities may send (0x0f subs 1 / 3 / 4 / 6 / 8 and 0x13 / 2):
-# the generic raw command path refuses them (see :func:`is_guarded_command`).
-GUARDED_COMMANDS: frozenset[tuple[int, int]] = frozenset(
-    {(CLASS_SD, 1), (CLASS_SD, 3), (CLASS_SD, 4), (CLASS_SD, 6), (CLASS_SD, 8), (CLASS_IR, SUB_IR_SET)}
-)
+# The only class 0x0f commands the generic raw command path may send: the two plain reads.
+RAW_SD_READS: frozenset[int] = frozenset({SUB_SD_READ, SUB_SD_LIST})
 
 
 def is_guarded_command(cls: int, sub: int) -> bool:
-    """True for commands that change the card or the schedule and must not go through the raw path.
+    """True for commands the raw command path must refuse (an allow-list, not a deny-list).
 
-    SD settings write (0x0f/1), playback / delete (3), format (4), download (6), thumbnail (8) and
-    the IR schedule write (0x13/2). The plain reads 0x0f/0, 0x0f/2 and 0x13/1 stay available.
+    Of class 0x0f only the reads 0 (status) and 2 (list) pass; every other sub (settings write,
+    playback / delete, format, download, thumbnail, frames and anything unknown) is refused, as is
+    the IR schedule write 0x13/2. The settings read 0x13/1 stays available.
     """
-    return (cls, sub) in GUARDED_COMMANDS
+    return (cls == CLASS_SD and sub not in RAW_SD_READS) or (cls, sub) == (CLASS_IR, SUB_IR_SET)
 
 
 def build_guarded(session: int, cls: int, sub: int, payload: bytes = b"", *, confirm_erase: bool = False) -> bytes:
