@@ -22,6 +22,7 @@ class 0x12 / sub 1 command (68 byte plain text payload, acknowledged with ``0x12
 from __future__ import annotations
 
 import asyncio
+import random
 import struct
 from dataclasses import dataclass, field
 
@@ -273,6 +274,7 @@ class FakeCamConfig:
     sd_download_no_data: bool = False  # never answer a download request
     sd_download_lose: int | None = None  # never answer the request at this offset
     sd_download_drop_first: bool = False  # lose the first reply of every chunk
+    sd_lossy: bool = False  # every repetition of a long list loses a third of the fragments
     sd_never_complete: bool = False  # lose the last fragment of every transmission: the list never completes
     sd_list_no_data: bool = False  # answer a list request only with the empty acknowledgement
     sd_revert: bool = False  # accept SD / IR writes (and push the old values) without applying them
@@ -685,12 +687,15 @@ class FakeCam:
     async def _send_list(self, proto, datagram: bytes) -> None:
         """Send the datagram in fragments, repeated with a new message id until one frame is acknowledged."""
         frag = self.cfg.sd_fragment
-        for rnd in range(8):
+        rng = random.Random(7)  # reproducible losses
+        for rnd in range(60 if self.cfg.sd_lossy else 8):
             self._pktid += 1
             pktid = self._pktid & 0xFFFF
             frames = [reliable_frame(pktid, datagram, i, frag) for i in range(-(-len(datagram) // frag))]
             lose = len(frames) > 1 and (self.cfg.sd_never_complete or (self.cfg.sd_drop_first and rnd == 0))
-            if lose:
+            if self.cfg.sd_lossy and len(frames) > 1:
+                frames = [f for f in frames if rng.random() >= 0.35]  # never complete: repetitions go on
+            elif lose:
                 frames = frames[:-1]  # a lost last fragment: the datagram stays incomplete
             else:
                 self.list_ids.add(pktid)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import struct
+
 import pytest
 
 from custom_components.iwfcam.protocol.control import ControlRecord, parse_control
@@ -155,7 +157,7 @@ def test_reliable_single_frame_golden() -> None:
     rec = parse_control_datagram(datagram)
     assert (rec.type, rec.cls, rec.sub, len(rec.payload)) == (2, CLASS_SD, SUB_SD_LIST, 668)
     assert len(parse_sd_files(rec.payload)[0]) == 6
-    assert reasm.add(LIST_FRAME_SINGLE, 0.0) is None  # a repeat of the finished packet id
+    assert reasm.add(LIST_FRAME_SINGLE, 0.0) is not None  # a repetition of a complete one-fragment message
 
 
 @pytest.mark.parametrize("order", [("a", "b"), ("b", "a"), ("a", "a", "b", "b")])
@@ -170,7 +172,7 @@ def test_reliable_lost_fragment_then_resend_with_new_id() -> None:
     reasm = ReliableControlReassembler()
     assert reasm.add(LIST_FRAME_A, 0.0) is None
     assert reasm.add(LIST_FRAME_SINGLE, 1.0) is not None  # a re-send arrives with another packet id
-    assert reasm.add(reliable_frame(99, bytes(100), 0, 10), 50.0) is None  # the old partial packet expired
+    assert reasm.add(reliable_frame(99, bytes(100), 0, 10), 100.0) is None  # the old partial collection expired
     assert len(reasm._pending) == 1  # only the new one
 
 
@@ -186,9 +188,7 @@ def test_reliable_rejects_malformed_and_is_bounded() -> None:
     for i in range(100):
         reasm.add(reliable_frame(1000 + i, bytes(1000), 0, 20), float(i) / 1000)
     assert len(reasm._pending) <= 16
-    for i in range(200):
-        reasm.add(reliable_frame(5000 + i, bytes(5), 0, 5), 0.0)
-    assert len(reasm._done) <= 64
+
 
 
 # ---------------------------------------------------------------- IR schedule
@@ -369,3 +369,27 @@ def test_reboot_record_and_guards() -> None:
     with pytest.raises(SdNotAllowedError):
         build_guarded(1, CLASS_REBOOT, 1)
     assert all(is_guarded_command(CLASS_REBOOT, sub) for sub in range(17))  # never through the raw path
+
+
+def _repeat(frame: bytes, msg: int) -> bytes:
+    """The same fragment in another repetition of the reply: the message id (low 16 bits of the pktid) differs."""
+    pktid = struct.unpack_from("<I", frame, 0x10)[0]
+    return frame[:0x10] + struct.pack("<I", (pktid & 0xFFFF0000) | msg) + frame[0x14:]
+
+
+def test_fragments_are_merged_across_repetitions() -> None:
+    """Every repetition loses other fragments; the union of the repetitions completes the list."""
+    frames = [LIST21_FRAME_0, LIST21_FRAME_1, LIST21_FRAME_2]
+    reasm = ReliableControlReassembler()
+    assert reasm.add(_repeat(frames[0], 0x10), 0.0) is None
+    assert reasm.add(_repeat(frames[2], 0x10), 0.0) is None
+    datagram = reasm.add(_repeat(frames[1], 0x11), 2.0)  # the next repetition brings the missing middle one
+    files, declared = parse_sd_files(parse_control_datagram(datagram).payload)
+    assert (declared, len(files)) == (21, 21)
+    # A list that changed (another total length) is a different collection and is not mixed in.
+    reasm = ReliableControlReassembler()
+    reasm.add(frames[0], 0.0)
+    other = bytearray(frames[1])
+    other[0x20:0x24] = (3000).to_bytes(4, "little")
+    assert reasm.add(bytes(other), 0.0) is None and reasm.add(frames[2], 0.0) is None
+    assert len(reasm._pending) == 2

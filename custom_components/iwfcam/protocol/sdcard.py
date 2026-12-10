@@ -343,9 +343,8 @@ _RELIABLE_HEADER_LEN = 0x24  # up to the payload
 RELIABLE_MAX_FRAGMENTS = 1024
 # Firmware per-message cap (0xd1a0) plus slack for the datagram header.
 MAX_RELIABLE_DATAGRAM = 0xD1A0 + 0x40
-RELIABLE_EXPIRY = 10.0  # seconds after which an unfinished message is dropped
-RELIABLE_MAX_PENDING = 16  # concurrently incomplete messages
-RELIABLE_DONE_KEEP = 64  # finished message ids remembered for the de-duplication
+RELIABLE_EXPIRY = 60.0  # seconds without a new fragment after which an unfinished collection is dropped
+RELIABLE_MAX_PENDING = 8  # concurrently incomplete collections (different lists)
 _DATAGRAM_HEADER_LEN = 0x14
 
 
@@ -361,31 +360,29 @@ def reliable_ack_id(raw: bytes) -> int:
 
 @dataclass(slots=True)
 class _Pending:
-    """Fragments collected for one message id."""
+    """The fragments of one list collected across its repetitions."""
 
-    total: int  # announced payload length
-    count: int  # announced fragment count
-    started: float
+    updated: float
     frags: dict[int, bytes] = field(default_factory=dict)  # fragment index -> payload
 
 
 class ReliableControlReassembler:
-    """Reassembles control datagrams carried by reliable frames, per message id.
+    """Reassembles control datagrams carried by reliable frames, merging the camera's repetitions.
 
     ONE datagram is split into several frames of at most 0x408 payload bytes. Per frame (offsets
     from ``2TEG``): ``+0x08`` channel (1 = control reply, the stream uses 2), ``+0x10`` pktid (low 16
-    bits = message id, the same on all fragments and the id to acknowledge; high 16 bits = fragment
-    index), ``+0x14`` length of THIS fragment's payload, ``+0x18`` fragment count, ``+0x1c`` reserved,
-    ``+0x20`` total payload length (repeated on every fragment), ``+0x24`` the payload. The datagram is
-    complete when all fragments are there and their lengths add up to the total. The camera sends all
-    fragments up front and repeats the whole set with a NEW message id until it is acknowledged, so a
-    finished id is not delivered twice while a re-send with a new id is delivered again. Memory is
-    bounded (pending messages, remembered ids, datagram size).
+    bits = message id, the id to acknowledge; high 16 bits = fragment index), ``+0x14`` length of THIS
+    fragment's payload, ``+0x18`` fragment count, ``+0x1c`` reserved, ``+0x20`` total payload length
+    (repeated on every fragment), ``+0x24`` the payload. The camera sends all fragments up front and
+    repeats the whole set, with a NEW message id each time, until it is acknowledged. Over UDP a few
+    fragments are lost in every repetition, so the fragments are NOT collected per message id: they are
+    merged by index across all repetitions that announce the same total and fragment count (the same
+    list). The datagram is delivered when every index is there and the lengths add up to the total; a
+    different total or count starts a new collection. Memory is bounded.
     """
 
     def __init__(self) -> None:
-        self._pending: dict[int, _Pending] = {}
-        self._done: list[int] = []
+        self._pending: dict[tuple[int, int], _Pending] = {}
 
     def add(self, raw: bytes, now: float) -> bytes | None:
         """Feed one frame (a complete type 3 record); return the datagram it completed, if any."""
@@ -395,36 +392,31 @@ class ReliableControlReassembler:
         (total,) = struct.unpack_from("<I", raw, 0x20)
         if channel != RELIABLE_CONTROL_CHANNEL:
             return None  # the live / playback stream shares the subtype
-        for pid in [p for p, item in self._pending.items() if now - item.started > RELIABLE_EXPIRY]:
-            del self._pending[pid]
-        msg, index = pktid & 0xFFFF, pktid >> 16
+        for key in [k for k, item in self._pending.items() if now - item.updated > RELIABLE_EXPIRY]:
+            del self._pending[key]
+        index = pktid >> 16  # the low 16 bits are the message id: only needed for the ACK
         if (
-            msg in self._done
-            or fraglen == 0
+            fraglen == 0
             or not 0 < count <= RELIABLE_MAX_FRAGMENTS
             or index >= count
             or not 0 < total <= MAX_RELIABLE_DATAGRAM
             or len(raw) - _RELIABLE_HEADER_LEN < fraglen
         ):
             return None
-        pending = self._pending.get(msg)
+        key = (total, count)
+        pending = self._pending.get(key)
         if pending is None:
             while len(self._pending) >= RELIABLE_MAX_PENDING:  # bound what a flood can use
-                oldest = min(self._pending, key=lambda p: self._pending[p].started)
+                oldest = min(self._pending, key=lambda k: self._pending[k].updated)
                 del self._pending[oldest]
-            pending = self._pending[msg] = _Pending(total, count, now)
-        if (pending.total, pending.count) != (total, count):
-            return None  # inconsistent announcements for one message id
-        pending.frags[index] = bytes(raw[_RELIABLE_HEADER_LEN : _RELIABLE_HEADER_LEN + fraglen])
+            pending = self._pending[key] = _Pending(now)
+        pending.updated = now
+        pending.frags.setdefault(index, bytes(raw[_RELIABLE_HEADER_LEN : _RELIABLE_HEADER_LEN + fraglen]))
         if len(pending.frags) < count:
             return None
-        del self._pending[msg]
+        del self._pending[key]
         datagram = b"".join(pending.frags[i] for i in range(count))
-        if len(datagram) != total:
-            return None  # the lengths do not add up: drop it, the camera repeats the set
-        self._done.append(msg)
-        del self._done[: -RELIABLE_DONE_KEEP]
-        return datagram
+        return datagram if len(datagram) == total else None  # else start again with the next repetition
 
 
 def parse_control_datagram(datagram: bytes) -> ControlRecord:

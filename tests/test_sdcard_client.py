@@ -403,3 +403,11 @@ async def test_reboot_sends_class_0x50_twice_and_releases_the_session(make_cam) 
     await client.async_reboot()
     assert fake.reboots == 2 and not client.connected and client.camera_info is None
     assert fake.raw_commands == [] and not fake.forbidden
+
+
+async def test_large_list_over_lossy_repetitions(make_cam) -> None:
+    """425 recordings are 46 fragments; every repetition of the reply loses a third of them, so no single
+    repetition is complete, but their union is."""
+    fake = await make_cam(sd_files=_files(425), sd_lossy=True)
+    files = await _client(fake).async_list_sd_files(wait=15)
+    assert len(files) == 425 and files[0].name == _files(425)[0][0]

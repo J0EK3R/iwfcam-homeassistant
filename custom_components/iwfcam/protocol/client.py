@@ -192,8 +192,8 @@ _POLL_STEP = 0.02  # resolution of the wait loops
 PASSWORD_RESEND_GAP = 0.1  # the password change record is sent twice, this far apart
 
 # Timing of the SD card operations (seconds).
-LIST_WAIT = 8.0  # how long the recordings list is awaited
-LIST_RESEND = 0.5  # the list request is repeated this often until the reply is complete
+LIST_WAIT = 30.0  # how long the recordings list is awaited (a long list needs several repetitions)
+LIST_RESEND = 3.0  # the request is repeated this rarely: the camera repeats its reply by itself
 LIST_POLL = 0.1  # how often the received packs of the list are looked at
 SD_READ_WAIT = 3.0  # how long an explicit read of the SD record is awaited
 SD_VERIFY_WAIT = 1.5  # how long the camera's re-sent record is awaited after a write
