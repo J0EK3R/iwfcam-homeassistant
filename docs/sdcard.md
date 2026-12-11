@@ -78,6 +78,13 @@ integration reads until the camera answers a chunk with length 0 (end of file). 
 download leaves nothing behind; one download runs at a time, concurrent requests for the same file share it, and a
 format in progress refuses it (and a running download refuses a format).
 
+**Link from a dashboard.** The device page has no link to the media browser (the camera has no web interface). To open the
+recordings from a dashboard, add a Markdown card with:
+
+```markdown
+[iWFCam Aufnahmen](/media-browser)
+```
+
 The cache size is the option **Recording cache size** (default 1024 MB, 100 to 20000): when it is full the least recently
 used recordings are deleted; a recording larger than the whole cache is refused. Removing the camera from Home Assistant
 deletes its cached recordings.

@@ -34,7 +34,6 @@ from .const import (
     CONF_HW_VERSION,
     CONF_MAC,
     CONF_UID,
-    DEVICE_CONFIGURATION_URL,
     DOMAIN,
     POLL_SEARCH_TIMEOUT,
     SCAN_INTERVAL,
@@ -294,5 +293,5 @@ def async_register_device(hass: HomeAssistant, entry: ConfigEntry) -> None:
         sw_version=entry.data.get(CONF_FIRMWARE),
         hw_version=entry.data.get(CONF_HW_VERSION),
         serial_number=entry.data.get(CONF_UID),
-        configuration_url=DEVICE_CONFIGURATION_URL,
+        configuration_url=None,  # the camera has no web interface; clears the link of 0.19.2 - 0.21.0
     )

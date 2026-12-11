@@ -363,12 +363,28 @@ async def test_the_top_level_has_no_identifier_since_ha_2026_12(hass: HomeAssist
                 await source.async_resolve_media(MediaSourceItem(hass, DOMAIN, identifier, None))
 
 
-async def test_the_device_page_links_to_the_media_browser(hass: HomeAssistant) -> None:
+async def test_the_device_page_has_no_link(hass: HomeAssistant) -> None:
     async with _camera(hass) as (_fake, entry):
         from homeassistant.helpers import device_registry as dr
 
         device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, UID)})
-        assert device is not None and device.configuration_url == "homeassistant://navigate/media-browser"
+        assert device is not None and device.configuration_url is None
+
+
+async def test_an_old_device_link_is_removed(hass: HomeAssistant) -> None:
+    """Versions 0.19.2 - 0.21.0 stored a link that does not work in a browser; the setup clears it."""
+    from homeassistant.helpers import device_registry as dr
+
+    def stale_link(entry) -> None:
+        dr.async_get(hass).async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={(DOMAIN, UID)},
+            configuration_url="homeassistant://navigate/media-browser",
+        )
+
+    async with _camera(hass, before=stale_link) as (_fake, _entry):
+        device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, UID)})
+        assert device is not None and device.configuration_url is None
 
 
 # ------------------------------------------------- transcoding to MP4 (ffmpeg is mocked)

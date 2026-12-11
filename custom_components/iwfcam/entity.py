@@ -10,7 +10,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import CONF_FIRMWARE, CONF_HW_VERSION, CONF_UID, DEVICE_CONFIGURATION_URL, DOMAIN
+from .const import CONF_FIRMWARE, CONF_HW_VERSION, CONF_UID, DOMAIN
 from .coordinator import IWFCamCoordinator, IWFCamStatusCoordinator, device_connections
 from .firmware import IWFCamFirmwareCoordinator
 from .protocol import (
@@ -123,7 +123,6 @@ def _device_info(entry: ConfigEntry) -> DeviceInfo:
         sw_version=entry.data.get(CONF_FIRMWARE),
         hw_version=entry.data.get(CONF_HW_VERSION),
         serial_number=entry.data.get(CONF_UID),
-        configuration_url=DEVICE_CONFIGURATION_URL,  # no web interface: the link opens the media browser
     )
 
 

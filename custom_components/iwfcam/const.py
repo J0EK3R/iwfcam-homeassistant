@@ -95,9 +95,6 @@ RECORDING_MIME: Final = "video/x-msvideo"  # the recordings are AVI (Motion-JPEG
 PLAYBACK_MIME: Final = "video/mp4"  # what the media browser plays: the AVI transcoded to H.264 / MP4
 RECORDING_URL: Final = "/api/iwfcam/recording/{entry_id}/{name}"
 
-# The device page link ("Visit device") opens the media browser in the app (recordings of the SD card).
-DEVICE_CONFIGURATION_URL: Final = "homeassistant://navigate/media-browser"
-
 # SD card services.
 SERVICE_LIST_RECORDINGS: Final = "list_recordings"
 SERVICE_DOWNLOAD_RECORDING: Final = "download_recording"
