@@ -2,8 +2,9 @@
 
 :class:`IWFCamFirmwareCoordinator` polls the vendor update service (rarely, it is
 a public server) and compares the answer with the version the camera reports.
-It also performs the flash itself (:meth:`async_flash`), shared by the update
-entity (latest official image) and the "flash selected source" button:
+It also performs the flash itself (:meth:`async_flash`), started from the options dialog
+(:meth:`async_start_flash`) after the user confirmed the warning; there is no update entity and no
+flash button any more:
 
 1. ``official`` - download the latest official image, verify it, keep a copy as
    the restore image, flash it;
@@ -16,14 +17,14 @@ sends the camera the OTA trigger with that URL (the same path as the
 ``ota`` / ``fw`` commands of iwfcam-bridge).
 
 WARNING: the OTA trigger is unvalidated on real hardware and can brick the
-camera (recovery only over the hardware UART). Flashing is therefore armed
-explicitly (a switch that falls back to off after every attempt) and always at
-the user's own risk. Only the latest official firmware is available: the vendor
+camera (recovery only over the hardware UART). Flashing is therefore started only
+after an explicit confirmation in the options dialog (every attempt needs its own) and is
+always at the user's own risk. Only the latest official firmware is available: the vendor
 service has no list of older versions.
 
 Independently of flashing, the coordinator keeps the latest official image
 cached on disk (the "stock image", ``stock_<entry_id>.bin``): once per new
-version on the poll and on demand through the "Download firmware" button. The
+version on the poll and on demand from the options dialog ("Download official firmware"). The
 cached image is only stored and displayed; it is a separate file from the
 restore image and no flash source reads it (point the ``file`` source at it).
 """
@@ -122,10 +123,10 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
         )
         self.client = client
         self._main = main  # holds the device info (model string) of this run
-        self.source = SOURCE_OFFICIAL  # what the "flash selected source" button flashes
         self.armed = False  # flashing is refused until the user arms it explicitly
         self.flashing = False  # a flash is running
         self._lock = asyncio.Lock()
+        self._start_task: asyncio.Task | None = None  # the background flash started by start_flash
         self.stock: StockImage | None = None  # cached latest official image (None = nothing cached)
         self._stock_loaded = False  # the cache on disk has been read once
         self._stock_lock = asyncio.Lock()  # serialises poll and button downloads
@@ -285,6 +286,36 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
                 self.armed = False  # one confirmation per flash
                 self.flashing = False
                 self.async_update_listeners()
+
+    def start_flash(self, source: str) -> None:
+        """Confirm and start a flash in the background; progress and result go to the log.
+
+        The caller (the options dialog) has the user's confirmation. Raises ``HomeAssistantError``
+        (``firmware_busy``) when a flash is already running or about to start; every other failure
+        (image missing, bad checksum, camera not fetching) is logged by the background task.
+        """
+        if self.flashing or self._lock.locked() or self._start_task is not None:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="firmware_busy")
+        self.armed = True  # the confirmation of this one attempt (async_flash clears it)
+        self._start_task = self.config_entry.async_create_background_task(
+            self.hass, self._async_run_flash(source), f"{DOMAIN} firmware flash"
+        )
+
+    async def _async_run_flash(self, source: str) -> None:
+        """Run the flash of :meth:`start_flash`, logging what happens."""
+        _LOGGER.warning("firmware flash started for %s (source: %s)", self.config_entry.title, source)
+        try:
+            await self.async_flash(source)
+        except HomeAssistantError as err:
+            _LOGGER.error("firmware flash of %s failed: %s", self.config_entry.title, err)
+        else:
+            _LOGGER.warning(
+                "firmware flash of %s: the camera fetched the image and restarts by itself",
+                self.config_entry.title,
+            )
+        finally:
+            self.armed = False
+            self._start_task = None
 
     async def _async_load_image(self, source: str) -> bytes:
         """Return the verified image of ``source``; every failure is a ``HomeAssistantError``."""

@@ -1,4 +1,4 @@
-"""Selects: the recording mode of the SD card and the firmware source of the "Flash firmware" button.
+"""Select: the recording mode of the SD card.
 
 The recording mode (off / event / schedule) is written with the SD card settings record: a
 read-modify-write with read-back, derived from static analysis and not verified on real hardware
@@ -20,10 +20,8 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import FIRMWARE_SOURCES
 from .coordinator import IWFCamConfigEntry, IWFCamStatusCoordinator
-from .entity import IWFCamFirmwareEntity, IWFCamStatusEntity, async_apply_sd_change
-from .firmware import IWFCamFirmwareCoordinator
+from .entity import IWFCamStatusEntity, async_apply_sd_change
 from .protocol import SdMutation
 from .protocol.sdcard import REC_MODE_NAMES
 
@@ -33,9 +31,8 @@ async def async_setup_entry(
     entry: IWFCamConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Add the recording mode and the firmware source selects."""
+    """Add the recording mode select."""
     async_add_entities([IWFCamRecordModeSelect(entry.runtime_data.status_coordinator)])
-    async_add_entities([IWFCamFirmwareSourceSelect(entry.runtime_data.firmware)])
 
 
 class IWFCamRecordModeSelect(IWFCamStatusEntity, SelectEntity):
@@ -71,24 +68,3 @@ class IWFCamRecordModeSelect(IWFCamStatusEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         """Write the mode (read-modify-write) and require the camera to report it."""
         await async_apply_sd_change(self.coordinator.client, SdMutation(rec_mode=REC_MODE_NAMES.index(option)))
-
-
-class IWFCamFirmwareSourceSelect(IWFCamFirmwareEntity, SelectEntity):
-    """Chooses the source the "Flash firmware" button installs."""
-
-    _attr_translation_key = "firmware_source"
-    _attr_entity_category = EntityCategory.CONFIG
-    _attr_options = list(FIRMWARE_SOURCES)
-
-    def __init__(self, coordinator: IWFCamFirmwareCoordinator) -> None:
-        super().__init__(coordinator, "firmware_source")
-
-    @property
-    def current_option(self) -> str:
-        """The selected source."""
-        return self.coordinator.source
-
-    async def async_select_option(self, option: str) -> None:
-        """Remember the selected source (nothing is flashed by this)."""
-        self.coordinator.source = option
-        self.async_write_ha_state()

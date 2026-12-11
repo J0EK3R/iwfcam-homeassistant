@@ -31,7 +31,7 @@ password, sleep mode, ...) are not decoded yet; the integration contains the too
 | Flip vertical / Mirror horizontal (buttons) | Turn the picture upside down / left to right. The camera only offers a **toggle** and does not report the state, so these are buttons: each press sends exactly one command (never repeated), a second press restores the picture. |
 | Brightness / Contrast (numbers) | Sliders 0..100 (configuration entities). The camera only acknowledges a change; the value is read back with the status poll or at stream start, so the slider shows the value you set until the next poll corrects it (for example after a change in the camera app). |
 | SD card and recordings (sensors, controls, services) | Capacity, free space and used share (MiB), recording state and settings, the recordings list (`Recordings` sensor, `list_recordings` service), a media browser that downloads and plays recordings (AVI, no conversion; `download_recording` service), a recording mode and recording schedule window (start/end times), a Reboot camera button, a guarded SD card format (needs the `Allow SD card format` switch, 60 s) and the night-vision schedule (`Night vision schedule` switch plus start and end time entities). **Changing the record settings and the night-vision schedule is derived from static analysis, not verified on hardware.** See [docs/sdcard.md](docs/sdcard.md). |
-| Firmware (update), Custom firmware (binary sensor), Firmware version / Latest official firmware version / Firmware model / Firmware variant (diagnostic sensors, always visible), Firmware source (select), Saved firmware image (diagnostic sensor), Download firmware (button), Flash firmware (button), Allow firmware flashing (switch) | Shows the installed firmware next to the latest **official** one and installs it; restores a saved stock image or flashes an image of your own. **Unvalidated on real hardware, can brick the camera, at your own risk**; flashing needs the confirmation switch. A model string with a middle token other than `A` marks a custom firmware. Only the latest official version is available (no history); it is also kept on disk (since 0.12.0), see the Saved firmware image sensor, and **Latest official firmware** flashes that saved image in one click, no path needed, even when the camera is already up to date (since 0.13.0). The firmware entities are grouped on a linked "Firmware" device under the camera. See [docs/firmware.md](docs/firmware.md). |
+| Firmware version / Latest official firmware version / Firmware model / Firmware variant (sensors), Custom firmware (binary sensor), Saved firmware image (sensor) | Shows the installed firmware next to the latest **official** one; the infos are normal entities on a linked "Firmware" device under the camera. Flashing is done in the options dialog (Configure -> **Firmware**: flash with a risk confirmation, download the official firmware, local image upload). **Unvalidated on real hardware, can brick the camera, at your own risk.** Only the latest official version is available (no history); it is also kept on disk. See [docs/firmware.md](docs/firmware.md). |
 | Sync time (button) | Sets the camera clock to the Home Assistant time (also done at the start of every session). |
 | `iwfcam.send_raw_command` (service) | Sends any control command (class, sub command, hex payload) and returns the camera's answers. For decoding the app's commands. |
 | Diagnostics download | Contains the last 200 control records the camera sent (hex and text). |
@@ -44,7 +44,7 @@ every 2 s. A camera with sleep mode on goes dark after its idle time and then st
 unavailable; the sleep mode entity and the repair issue can only show up while the camera is awake.
 
 Controls only ever send the commands of a fixed allow-list (night vision, status LED, flip, mirror, brightness,
-contrast, password change) plus, only after the explicit confirmation switch, the firmware flash command. The raw command service stays available for experiments; the "request sleep" command and
+contrast, password change) plus, only after the explicit confirmation in the options dialog, the firmware flash command. The raw command service stays available for experiments; the "request sleep" command and
 the password class are blocked there.
 A control action opens a short session when none is open and closes it right after; an open session (picture, status
 poll) is shared. Resolution is not offered: the camera ignores the command.
@@ -119,8 +119,8 @@ Configure opens a menu: **Stream and session** (the options below) and **Change 
 
 ### Firmware update and restore (since 0.8.0)
 
-Configure -> **Firmware: local image** uploads an own firmware image (or, as a fallback, sets its host path) for the
-`file` source of the Flash firmware button. Everything about checking, updating, restoring and the warnings is in
+Configure -> **Firmware** has the flash step (with a risk confirmation), the download of the official firmware and the
+local image (upload, or as a fallback a host path) for the `file` source of the flash step. Everything about checking, updating, restoring and the warnings is in
 [docs/firmware.md](docs/firmware.md). The integration contacts the vendor's update service only for this feature.
 
 ### Change the camera password

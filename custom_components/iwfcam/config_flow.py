@@ -25,6 +25,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntryState, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.selector import (
     BooleanSelector,
     FileSelector,
@@ -66,12 +67,16 @@ from .const import (
     DEFAULT_IDLE_TIMEOUT,
     DEFAULT_RECORDING_CACHE_MB,
     DOMAIN,
+    FIRMWARE_SOURCES,
     MAX_EXTERNAL_PORT,
     MAX_IDLE_TIMEOUT,
     MAX_RECORDING_CACHE_MB,
     MIN_EXTERNAL_PORT,
     MIN_IDLE_TIMEOUT,
     MIN_RECORDING_CACHE_MB,
+    SOURCE_FILE,
+    SOURCE_OFFICIAL,
+    SOURCE_RESTORE,
 )
 from .coordinator import IWFCamConfigEntry
 from .firmware import is_allowed_firmware_path, store_uploaded_image
@@ -397,7 +402,98 @@ class IWFCamOptionsFlow(OptionsFlow):
         """Menu: stream settings or change the camera password."""
         return self.async_show_menu(step_id="init", menu_options=["settings", "firmware", "password"])
 
+    def _firmware_coordinator(self):
+        """The firmware coordinator of the loaded entry, or None while the entry is not loaded."""
+        entry = self.config_entry
+        return entry.runtime_data.firmware if entry.state is ConfigEntryState.LOADED else None
+
     async def async_step_firmware(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Firmware menu: status, flash, download the official image, local image for the "file" source."""
+        coordinator = self._firmware_coordinator()
+        info = coordinator.data if coordinator else None
+        stock = coordinator.stock if coordinator else None
+        return self.async_show_menu(
+            step_id="firmware",
+            menu_options=["firmware_flash", "firmware_download", "firmware_file"],
+            description_placeholders={
+                "installed": (info.installed if info else None) or "-",
+                "latest": (info.latest if info else None) or "-",
+                "model": (info.model if info else None) or "-",
+                "saved": (stock.version if stock else None) or "-",
+            },
+        )
+
+    async def async_step_firmware_download(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Download the latest official image now and keep it (flashes nothing)."""
+        coordinator = self._firmware_coordinator()
+        if coordinator is None:
+            return self.async_abort(reason="entry_not_loaded")
+        errors: dict[str, str] = {}
+        placeholders = {"error": ""}
+        if user_input is not None:
+            try:
+                await coordinator.async_download_stock()
+            except HomeAssistantError as err:
+                errors["base"] = "firmware_download_failed"
+                placeholders["error"] = str((err.translation_placeholders or {}).get("error", err))
+            else:
+                return self.async_abort(reason="firmware_downloaded")
+        return self.async_show_form(
+            step_id="firmware_download",
+            data_schema=vol.Schema({}),
+            errors=errors,
+            description_placeholders=placeholders,
+        )
+
+    async def async_step_firmware_flash(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Flash a source after an explicit confirmation; the flash runs in the background.
+
+        Nothing is sent unless the confirmation box is ticked. The source is checked here (image saved /
+        configured) so that a missing image is a form error; the image itself is verified, served and
+        flashed by the background task, whose progress goes to the log. Every attempt needs its own
+        confirmation. Unvalidated on real hardware: can brick the camera.
+        """
+        coordinator = self._firmware_coordinator()
+        if coordinator is None:
+            return self.async_abort(reason="entry_not_loaded")
+        errors: dict[str, str] = {}
+        source = SOURCE_OFFICIAL
+        if user_input is not None:
+            source = user_input["source"]
+            if not user_input.get("confirm"):
+                errors["confirm"] = "firmware_confirm_required"
+            elif source == SOURCE_RESTORE and not await self.hass.async_add_executor_job(
+                coordinator.restore_path().exists
+            ):
+                errors["source"] = "firmware_no_restore"
+            elif source == SOURCE_FILE and not self._file_source_usable():
+                errors["source"] = "firmware_no_file"
+            else:
+                try:
+                    coordinator.start_flash(source)
+                except HomeAssistantError:
+                    errors["base"] = "firmware_busy"
+                else:
+                    return self.async_abort(reason="firmware_flash_started")
+        return self.async_show_form(
+            step_id="firmware_flash",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("source", default=source): SelectSelector(
+                        SelectSelectorConfig(options=list(FIRMWARE_SOURCES), translation_key="firmware_source")
+                    ),
+                    vol.Required("confirm", default=False): BooleanSelector(),
+                }
+            ),
+            errors=errors,
+        )
+
+    def _file_source_usable(self) -> bool:
+        """True when a local image path is configured and inside the allowed directories."""
+        path = str(self.config_entry.options.get(CONF_FIRMWARE_FILE) or "")
+        return bool(path) and is_allowed_firmware_path(self.hass, path)
+
+    async def async_step_firmware_file(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Local firmware image for the "file" source: upload (primary) or host path (fallback).
 
         * Upload: the image chosen in the form is verified with the camera's own
@@ -433,7 +529,7 @@ class IWFCamOptionsFlow(OptionsFlow):
             else:
                 return self.async_create_entry(data={**self.config_entry.options, CONF_FIRMWARE_FILE: path})
         return self.async_show_form(
-            step_id="firmware",
+            step_id="firmware_file",
             data_schema=vol.Schema(
                 {
                     vol.Optional(CONF_FIRMWARE_UPLOAD): FileSelector(FileSelectorConfig(accept=".bin,.rbl")),

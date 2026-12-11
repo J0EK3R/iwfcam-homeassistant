@@ -48,7 +48,7 @@
         "description": "Was möchten Sie ändern?",
         "menu_options": {
           "settings": "Stream und Sitzung",
-          "firmware": "Firmware: lokales Image",
+          "firmware": "Firmware",
           "password": "Kamera-Passwort ändern"
         }
       },
@@ -102,8 +102,17 @@
         }
       },
       "firmware": {
+        "title": "Firmware",
+        "description": "Installiert: {installed}. Neueste offizielle: {latest}. Modell: {model}. Gespeichertes offizielles Image: {saved}. Das Flashen ist auf echter Hardware nicht validiert, kann die Kamera unbrauchbar machen und geschieht auf eigenes Risiko.",
+        "menu_options": {
+          "firmware_flash": "Firmware flashen",
+          "firmware_download": "Offizielle Firmware herunterladen",
+          "firmware_file": "Lokales Image (Upload oder Pfad)"
+        }
+      },
+      "firmware_file": {
         "title": "Lokales Firmware-Image",
-        "description": "Lade ein Firmware-Image für die Quelle \"Datei\" der Schaltfläche Firmware flashen hoch; es wird geprüft und im Konfigurationsverzeichnis von Home Assistant gespeichert. Alternativ gib den Pfad eines Images auf diesem Home-Assistant-Host an (nur Pfade in den erlaubten Verzeichnissen von Home Assistant). Sind beide angegeben, wird der Upload verwendet. Flashen ist an echter Hardware nicht validiert, kann die Kamera unbrauchbar machen und geschieht auf eigenes Risiko.",
+        "description": "Lade ein Firmware-Image für die Quelle \"Lokale Image-Datei\" des Flash-Schritts hoch; es wird geprüft und im Home-Assistant-Konfigurationsverzeichnis gespeichert. Alternativ gib den Pfad eines Images auf diesem Home-Assistant-Host an (nur Pfade in den erlaubten Verzeichnissen von Home Assistant werden akzeptiert). Sind beide angegeben, gilt der Upload.",
         "data": {
           "firmware_upload": "Image hochladen",
           "firmware_file": "Pfad der Image-Datei (Alternative)"
@@ -111,6 +120,22 @@
         "data_description": {
           "firmware_upload": "Image-Datei auswählen. Ersetzt das gespeicherte Image.",
           "firmware_file": "Wird nur ohne Upload verwendet, z. B. /config/iwfcam/custom.bin. Leer lassen zum Löschen."
+        }
+      },
+      "firmware_download": {
+        "title": "Offizielle Firmware herunterladen",
+        "description": "Lädt das neueste offizielle Image jetzt vom Update-Dienst des Herstellers und behält es auf diesem Host (auch wenn diese Version schon gespeichert ist). Es wird nichts geflasht."
+      },
+      "firmware_flash": {
+        "title": "Firmware flashen",
+        "description": "WARNUNG: Das Flashen ist auf echter Hardware nicht validiert und kann die Kamera unbrauchbar machen (Wiederherstellung nur über die UART-Schnittstelle). Du tust das auf eigenes Risiko. Die Kamera lädt das Image über das lokale Netz von Home Assistant und startet selbst neu; das Flashen läuft im Hintergrund, der Fortschritt steht im Home-Assistant-Log.",
+        "data": {
+          "source": "Quelle",
+          "confirm": "Ich habe das Risiko verstanden, jetzt flashen"
+        },
+        "data_description": {
+          "source": "Neuestes offizielles Image, das gespeicherte Original-Image (Restore) oder dein lokales Image (unter \"Lokales Image\" einstellen).",
+          "confirm": "Ohne dieses Häkchen wird nichts gesendet. Jedes Flashen braucht eine eigene Bestätigung."
         }
       }
     },
@@ -134,13 +159,20 @@
       "unknown": "Unerwarteter Fehler.",
       "firmware_path_not_allowed": "Dieser Pfad liegt nicht in den erlaubten Verzeichnissen von Home Assistant.",
       "firmware_upload_invalid": "Das ist kein gültiges Firmware-Image (die Prüfsummen der Kamera passen nicht). Es wurde nichts gespeichert.",
-      "firmware_upload_missing": "Die hochgeladene Datei ist nicht mehr verfügbar. Bitte erneut hochladen."
+      "firmware_upload_missing": "Die hochgeladene Datei ist nicht mehr verfügbar. Bitte erneut hochladen.",
+      "firmware_download_failed": "Der Download ist fehlgeschlagen: {error}",
+      "firmware_confirm_required": "Setze das Häkchen zur Bestätigung. Es wurde nichts geflasht.",
+      "firmware_no_restore": "Es gibt noch kein gespeichertes Original-Image. Lade zuerst die offizielle Firmware herunter oder flashe sie einmal.",
+      "firmware_no_file": "Es ist kein nutzbares lokales Image eingestellt. Wähle zuerst \"Lokales Image (Upload oder Pfad)\".",
+      "firmware_busy": "Es läuft bereits ein Firmware-Flash."
     },
     "abort": {
       "entry_not_loaded": "Die Kamera ist nicht geladen. Das Passwort kann nur bei einer verbundenen Kamera geändert werden.",
       "password_changed": "Das Passwort wurde geändert und mit einer neuen Anmeldung bestätigt.",
       "password_not_applied": "Die Kamera hat das alte Passwort behalten. Es wurde nichts geändert.",
-      "password_unverified": "Das neue Passwort wurde gesendet, die Kamera konnte es aber nicht bestätigen. Prüfen Sie das Passwort in der Aufforderung zur erneuten Anmeldung."
+      "password_unverified": "Das neue Passwort wurde gesendet, die Kamera konnte es aber nicht bestätigen. Prüfen Sie das Passwort in der Aufforderung zur erneuten Anmeldung.",
+      "firmware_downloaded": "Die offizielle Firmware wurde heruntergeladen und gespeichert.",
+      "firmware_flash_started": "Das Flashen wurde gestartet. Die Kamera lädt das Image und startet selbst neu; Fortschritt und Ergebnis stehen im Home-Assistant-Log."
     }
   },
   "entity": {
@@ -153,12 +185,6 @@
       },
       "mirror_horizontal": {
         "name": "Horizontal spiegeln"
-      },
-      "flash_firmware": {
-        "name": "Firmware flashen"
-      },
-      "download_firmware": {
-        "name": "Firmware herunterladen"
       },
       "format_sd_card": {
         "name": "SD-Karte formatieren"
@@ -249,9 +275,6 @@
       "status_led": {
         "name": "Status-LED"
       },
-      "firmware_flash_armed": {
-        "name": "Firmware flashen erlauben"
-      },
       "record_audio": {
         "name": "Ton aufnehmen",
         "state_attributes": {
@@ -309,14 +332,6 @@
       }
     },
     "select": {
-      "firmware_source": {
-        "name": "Firmware-Quelle",
-        "state": {
-          "official": "Neueste offizielle Firmware",
-          "restore": "Gesichertes Original-Image (Wiederherstellung)",
-          "file": "Lokale Image-Datei"
-        }
-      },
       "record_mode": {
         "name": "Aufnahmemodus",
         "state": {
@@ -340,11 +355,6 @@
             }
           }
         }
-      }
-    },
-    "update": {
-      "firmware": {
-        "name": "Firmware"
       }
     },
     "time": {
@@ -417,7 +427,7 @@
       "message": "Passwörter lassen sich nur in den Optionen der Integration ändern, nicht mit diesem Dienst."
     },
     "firmware_not_armed": {
-      "message": "Flashen ist nicht erlaubt. Zuerst \"Firmware flashen erlauben\" einschalten; der Schalter geht nach jedem Flash-Versuch von selbst wieder aus. Flashen ist an echter Hardware nicht validiert, kann die Kamera unbrauchbar machen und geschieht auf eigenes Risiko."
+      "message": "Das Flashen wurde nicht bestätigt. Nutze Konfigurieren, dann Firmware, dann Firmware flashen und setze die Bestätigung. Das Flashen ist auf echter Hardware nicht validiert, kann die Kamera unbrauchbar machen und geschieht auf eigenes Risiko."
     },
     "firmware_busy": {
       "message": "Es läuft bereits ein Firmware-Flash."
@@ -551,6 +561,13 @@
         "digest": "Digest (empfohlen)",
         "basic": "Basic",
         "none": "Keine"
+      }
+    },
+    "firmware_source": {
+      "options": {
+        "official": "Neueste offizielle Firmware",
+        "restore": "Gespeichertes Original-Image (Restore)",
+        "file": "Lokale Image-Datei"
       }
     }
   }

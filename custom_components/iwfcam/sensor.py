@@ -196,25 +196,21 @@ FIRMWARE_SENSORS: tuple[IWFCamFirmwareSensorDescription, ...] = (
     IWFCamFirmwareSensorDescription(
         key="firmware_installed",
         translation_key="firmware_installed",
-        entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda info: info.installed,
     ),
     IWFCamFirmwareSensorDescription(
         key="firmware_latest",
         translation_key="firmware_latest",
-        entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda info: info.latest,
     ),
     IWFCamFirmwareSensorDescription(
         key="firmware_model",
         translation_key="firmware_model",
-        entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda info: info.model,
     ),
     IWFCamFirmwareSensorDescription(
         key="firmware_variant",
         translation_key="firmware_variant",
-        entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=_variant,
     ),
 )
@@ -356,7 +352,6 @@ class IWFCamStockImageSensor(IWFCamFirmwareEntity, SensorEntity):
     """
 
     _attr_translation_key = "firmware_saved"
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator: IWFCamFirmwareCoordinator) -> None:
         super().__init__(coordinator, "firmware_saved")

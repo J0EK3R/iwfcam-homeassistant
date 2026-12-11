@@ -19,8 +19,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import IWFCamConfigEntry, IWFCamCoordinator, IWFCamStatusCoordinator
-from .entity import IWFCamEntity, IWFCamFirmwareEntity, IWFCamRecordingsEntity, async_apply_setting
-from .firmware import IWFCamFirmwareCoordinator
+from .entity import IWFCamEntity, IWFCamRecordingsEntity, async_apply_setting
 from .protocol import CameraNotFoundError, LoginError, SettingCommand
 from .protocol.settings import flip_command, mirror_command
 from .recordings import IWFCamRecordingsCoordinator
@@ -35,9 +34,6 @@ async def async_setup_entry(
     coordinator = entry.runtime_data.coordinator
     async_add_entities(
         [IWFCamSyncTimeButton(coordinator), IWFCamFlipButton(coordinator), IWFCamMirrorButton(coordinator)]
-    )
-    async_add_entities(
-        [IWFCamFlashButton(entry.runtime_data.firmware), IWFCamDownloadFirmwareButton(entry.runtime_data.firmware)]
     )
     recordings = entry.runtime_data.recordings
     async_add_entities([IWFCamRebootButton(coordinator)])
@@ -117,45 +113,6 @@ class IWFCamRebootButton(IWFCamEntity, ButtonEntity):
             await self.client.async_reboot()
         except (CameraNotFoundError, LoginError, OSError, TimeoutError) as err:
             raise HomeAssistantError(f"reboot failed: {err}") from err
-
-
-class IWFCamFlashButton(IWFCamFirmwareEntity, ButtonEntity):
-    """Flashes the firmware source selected in the "Firmware source" select entity.
-
-    Official = latest official image, restore = the saved stock image, file = the
-    local image of the options. Refused unless the "Allow firmware flashing"
-    switch is on; see :mod:`.firmware` for the risks.
-    """
-
-    _attr_translation_key = "flash_firmware"
-    _attr_entity_category = EntityCategory.CONFIG
-    _attr_icon = "mdi:chip"
-
-    def __init__(self, coordinator: IWFCamFirmwareCoordinator) -> None:
-        super().__init__(coordinator, "flash_firmware")
-
-    async def async_press(self) -> None:
-        """Flash the selected source (errors surface as Home Assistant errors)."""
-        await self.coordinator.async_flash(self.coordinator.source)
-
-
-class IWFCamDownloadFirmwareButton(IWFCamFirmwareEntity, ButtonEntity):
-    """Fetches the latest official firmware image now and caches it on disk.
-
-    The same store logic as the automatic caching on the firmware poll, but it
-    downloads again even when that version is already cached. It flashes nothing.
-    """
-
-    _attr_translation_key = "download_firmware"
-    _attr_entity_category = EntityCategory.CONFIG
-    _attr_icon = "mdi:download"
-
-    def __init__(self, coordinator: IWFCamFirmwareCoordinator) -> None:
-        super().__init__(coordinator, "download_firmware")
-
-    async def async_press(self) -> None:
-        """Refresh the cached image (errors surface as Home Assistant errors)."""
-        await self.coordinator.async_download_stock()
 
 
 class IWFCamFormatSdButton(IWFCamRecordingsEntity, ButtonEntity):

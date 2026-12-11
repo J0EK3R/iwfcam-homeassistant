@@ -12,15 +12,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import aiohttp
-import pytest
 from homeassistant.core import HomeAssistant
 
 from custom_components.iwfcam.protocol.firmware import BASELINE_VERSION, async_query_latest_official, parse_model
 
-from .test_firmware import FW_PREFIX, Vendor, firmware_setup, make_image, vendor_server
+from .test_firmware import FW_PREFIX, Vendor, firmware_setup, flash_source, make_image, open_step, vendor_server
 
 SAVED = f"sensor.{FW_PREFIX}_saved_firmware_image"
-BUTTON = f"button.{FW_PREFIX}_download_firmware"
 
 # The latest official release as the mock serves it (1.5.14, same as Vendor's default offer).
 LATEST = {
@@ -31,6 +29,13 @@ LATEST = {
     "ReleaseTime": "2026-01-01",
 }
 INSTALLED_UP_TO_DATE = b"1.5.14 A BH&C,"  # the camera already runs the latest version
+
+
+async def press_download(hass: HomeAssistant, entry) -> dict:
+    """Run "Download the official firmware" of the options dialog (the former download button)."""
+    form = await open_step(hass, entry, "firmware", "firmware_download")
+    assert form["step_id"] == "firmware_download"
+    return await hass.config_entries.options.async_configure(form["flow_id"], {})
 
 
 def stock_files(tmp_path: Path) -> list[Path]:
@@ -102,21 +107,22 @@ async def test_cache_survives_a_reload(hass: HomeAssistant, tmp_path: Path) -> N
         assert hass.states.get(SAVED).state == "1.5.14"
 
 
-async def test_button_forces_a_refresh(hass: HomeAssistant, tmp_path: Path) -> None:
+async def test_download_step_forces_a_refresh(hass: HomeAssistant, tmp_path: Path) -> None:
     vendor = Vendor(make_image())
-    async with firmware_setup(hass, tmp_path, vendor):
+    async with firmware_setup(hass, tmp_path, vendor) as (_, entry):
         assert vendor.downloads == 1
-        await hass.services.async_call("button", "press", {"entity_id": BUTTON}, blocking=True)
+        result = await press_download(hass, entry)
+        assert result["type"] == "abort" and result["reason"] == "firmware_downloaded"
         assert vendor.downloads == 2  # downloaded again although this version is cached
         assert hass.states.get(SAVED).state == "1.5.14"
 
 
-async def test_button_works_when_the_camera_is_up_to_date(hass: HomeAssistant, tmp_path: Path) -> None:
+async def test_download_step_works_when_the_camera_is_up_to_date(hass: HomeAssistant, tmp_path: Path) -> None:
     vendor = Vendor(make_image(), offer=None)  # nothing offered at all at first
-    async with firmware_setup(hass, tmp_path, vendor, model=INSTALLED_UP_TO_DATE):
+    async with firmware_setup(hass, tmp_path, vendor, model=INSTALLED_UP_TO_DATE) as (_, entry):
         assert hass.states.get(SAVED).state == "unavailable"
         vendor.latest = LATEST
-        await hass.services.async_call("button", "press", {"entity_id": BUTTON}, blocking=True)
+        assert (await press_download(hass, entry))["reason"] == "firmware_downloaded"
         assert hass.states.get(SAVED).state == "1.5.14"
 
 
@@ -127,12 +133,10 @@ async def test_vendor_unreachable_stores_nothing_and_keeps_the_poll(hass: HomeAs
         assert hass.states.get(f"sensor.{FW_PREFIX}_firmware_version").state == "1.5.12"  # poll still works
 
 
-async def test_button_reports_an_unreachable_vendor(hass: HomeAssistant, tmp_path: Path) -> None:
-    from homeassistant.exceptions import HomeAssistantError
-
-    async with firmware_setup(hass, tmp_path, Vendor(make_image(), status=500)):
-        with pytest.raises(HomeAssistantError):
-            await hass.services.async_call("button", "press", {"entity_id": BUTTON}, blocking=True)
+async def test_download_step_reports_an_unreachable_vendor(hass: HomeAssistant, tmp_path: Path) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image(), status=500)) as (_, entry):
+        result = await press_download(hass, entry)
+        assert result["type"] == "form" and result["errors"] == {"base": "firmware_download_failed"}
         assert stock_files(tmp_path) == []
 
 
@@ -144,14 +148,11 @@ async def test_bad_crc_download_stores_nothing(hass: HomeAssistant, tmp_path: Pa
 
 
 async def test_bad_refresh_keeps_the_previous_cache(hass: HomeAssistant, tmp_path: Path) -> None:
-    from homeassistant.exceptions import HomeAssistantError
-
     good = make_image()
     vendor = Vendor(good)
     async with firmware_setup(hass, tmp_path, vendor) as (_, entry):
         vendor.image = make_image(bad_body_crc=True)
-        with pytest.raises(HomeAssistantError):
-            await hass.services.async_call("button", "press", {"entity_id": BUTTON}, blocking=True)
+        assert (await press_download(hass, entry))["errors"] == {"base": "firmware_download_failed"}
         assert (tmp_path / "iwfcam_firmware" / f"stock_{entry.entry_id}.bin").read_bytes() == good
         assert hass.states.get(SAVED).state == "1.5.14"
 
@@ -176,34 +177,21 @@ async def test_setup_does_not_wait_for_a_stalled_download(hass: HomeAssistant, t
         assert hass.states.get(SAVED).state == "1.5.14"
 
 
-async def test_disk_error_does_not_fail_the_poll_or_the_button(hass: HomeAssistant, tmp_path: Path) -> None:
-    from homeassistant.exceptions import HomeAssistantError
-
+async def test_disk_error_does_not_fail_the_poll_or_the_download_step(hass: HomeAssistant, tmp_path: Path) -> None:
     with patch("custom_components.iwfcam.firmware.write_stock_image", side_effect=OSError("disk full")):
-        async with firmware_setup(hass, tmp_path, Vendor(make_image())):
+        async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (_, entry):
             assert hass.states.get(SAVED).state == "unavailable"
             assert hass.states.get(f"sensor.{FW_PREFIX}_firmware_version").state == "1.5.12"
-            with pytest.raises(HomeAssistantError):
-                await hass.services.async_call("button", "press", {"entity_id": BUTTON}, blocking=True)
+            result = await press_download(hass, entry)
+            assert result["errors"] == {"base": "firmware_download_failed"}
 
 
 # ---------------------------------------------------------- "official" source = the cached image
 
 
-async def flash_official(hass: HomeAssistant, fake, *, via_update_entity: bool = False) -> bytes | None:
-    """Arm flashing, flash the ``official`` source and return what the fake camera downloaded."""
-    from .test_firmware import ARM, FLASH, SOURCE, UPDATE, flash
-
-    fake.ota_urls.clear()
-    await hass.services.async_call(
-        "select", "select_option", {"entity_id": SOURCE, "option": "official"}, blocking=True
-    )
-    await hass.services.async_call("switch", "turn_on", {"entity_id": ARM}, blocking=True)
-    if via_update_entity:
-        call = hass.services.async_call("update", "install", {"entity_id": UPDATE}, blocking=True)
-    else:
-        call = hass.services.async_call("button", "press", {"entity_id": FLASH}, blocking=True)
-    return await flash(hass, fake, call)
+async def flash_official(hass: HomeAssistant, fake, entry) -> bytes | None:
+    """Confirm a flash of the ``official`` source in the options dialog; returns what the camera downloaded."""
+    return await flash_source(hass, fake, entry, "official")
 
 
 async def test_official_flashes_exactly_the_cached_stock_image(hass: HomeAssistant, tmp_path: Path) -> None:
@@ -214,7 +202,7 @@ async def test_official_flashes_exactly_the_cached_stock_image(hass: HomeAssista
         stock = tmp_path / "iwfcam_firmware" / f"stock_{entry.entry_id}.bin"
         assert stock.read_bytes() == cached
         vendor.image = make_image(b"something newer" * 30)  # the vendor now serves other bytes
-        flashed = await flash_official(hass, fake)
+        flashed = await flash_official(hass, fake, entry)
         assert flashed == stock.read_bytes() == cached  # the saved image, not a fresh download
         assert vendor.downloads == 1  # already cached: no duplicate download
 
@@ -225,8 +213,7 @@ async def test_official_fetches_when_nothing_is_cached_even_at_204(hass: HomeAss
     async with firmware_setup(hass, tmp_path, vendor, model=INSTALLED_UP_TO_DATE) as (fake, entry):
         assert vendor.downloads == 0 and stock_files(tmp_path) == []
         vendor.latest = LATEST  # normal query -> 204, the baseline query -> the latest image
-        # (the update entity's Install is refused by Home Assistant core itself while versions are equal)
-        flashed = await flash_official(hass, fake)
+        flashed = await flash_official(hass, fake, entry)
         assert flashed == image
         assert vendor.downloads == 1
         assert (tmp_path / "iwfcam_firmware" / f"stock_{entry.entry_id}.bin").read_bytes() == image
@@ -236,11 +223,8 @@ async def test_official_fetches_when_nothing_is_cached_even_at_204(hass: HomeAss
 async def test_official_with_unreachable_vendor_and_no_cache_sends_nothing(
     hass: HomeAssistant, tmp_path: Path
 ) -> None:
-    from homeassistant.exceptions import HomeAssistantError
-
-    async with firmware_setup(hass, tmp_path, Vendor(make_image(), status=500)) as (fake, _):
-        with pytest.raises(HomeAssistantError):
-            await flash_official(hass, fake)
+    async with firmware_setup(hass, tmp_path, Vendor(make_image(), status=500)) as (fake, entry):
+        assert await flash_official(hass, fake, entry) is None  # the flash fails in the background (log)
         assert fake.ota_urls == []  # nothing was sent to the camera
         assert stock_files(tmp_path) == []
 
@@ -248,19 +232,16 @@ async def test_official_with_unreachable_vendor_and_no_cache_sends_nothing(
 async def test_official_uses_the_cache_while_the_vendor_is_down(hass: HomeAssistant, tmp_path: Path) -> None:
     image = make_image()
     vendor = Vendor(image)
-    async with firmware_setup(hass, tmp_path, vendor) as (fake, _):
+    async with firmware_setup(hass, tmp_path, vendor) as (fake, entry):
         vendor.status = 500
-        assert await flash_official(hass, fake) == image
+        assert await flash_official(hass, fake, entry) == image
 
 
 async def test_official_refuses_a_damaged_cache_it_cannot_replace(hass: HomeAssistant, tmp_path: Path) -> None:
-    from homeassistant.exceptions import HomeAssistantError
-
     vendor = Vendor(make_image())
     async with firmware_setup(hass, tmp_path, vendor) as (fake, entry):
         stock = tmp_path / "iwfcam_firmware" / f"stock_{entry.entry_id}.bin"
         stock.write_bytes(b"corrupted")  # no longer matches the version note
         vendor.status = 500
-        with pytest.raises(HomeAssistantError):
-            await flash_official(hass, fake)
+        assert await flash_official(hass, fake, entry) is None
         assert fake.ota_urls == []

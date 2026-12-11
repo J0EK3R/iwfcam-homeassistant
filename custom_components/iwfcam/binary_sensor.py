@@ -108,7 +108,6 @@ class IWFCamCustomFirmware(IWFCamFirmwareEntity, BinarySensorEntity):
     """
 
     _attr_translation_key = "custom_firmware"
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, coordinator: IWFCamFirmwareCoordinator) -> None:
         super().__init__(coordinator, "custom_firmware")

@@ -48,7 +48,7 @@
         "description": "What do you want to change?",
         "menu_options": {
           "settings": "Stream and session",
-          "firmware": "Firmware: local image",
+          "firmware": "Firmware",
           "password": "Change camera password"
         }
       },
@@ -102,8 +102,17 @@
         }
       },
       "firmware": {
+        "title": "Firmware",
+        "description": "Installed: {installed}. Latest official: {latest}. Model: {model}. Saved official image: {saved}. Flashing is unvalidated on real hardware, can brick the camera and is at your own risk.",
+        "menu_options": {
+          "firmware_flash": "Flash firmware",
+          "firmware_download": "Download the official firmware",
+          "firmware_file": "Local image (upload or path)"
+        }
+      },
+      "firmware_file": {
         "title": "Local firmware image",
-        "description": "Upload a firmware image for the source \"file\" of the Flash firmware button; it is checked and stored in the Home Assistant config directory. Alternatively enter the path of an image on this Home Assistant host (only paths inside Home Assistant's allowed directories are accepted). If both are given, the upload is used. Flashing is unvalidated on real hardware, can brick the camera and is at your own risk.",
+        "description": "Upload a firmware image for the source \"Local image file\" of the flash step; it is checked and stored in the Home Assistant config directory. Alternatively enter the path of an image on this Home Assistant host (only paths inside Home Assistant's allowed directories are accepted). If both are given, the upload is used.",
         "data": {
           "firmware_upload": "Upload image",
           "firmware_file": "Image file path (fallback)"
@@ -111,6 +120,22 @@
         "data_description": {
           "firmware_upload": "Pick the image file. Replaces the stored image.",
           "firmware_file": "Only used without an upload, for example /config/iwfcam/custom.bin. Leave empty to clear."
+        }
+      },
+      "firmware_download": {
+        "title": "Download the official firmware",
+        "description": "Fetches the latest official image from the vendor update service now and keeps it on this host (even if that version is already saved). Nothing is flashed."
+      },
+      "firmware_flash": {
+        "title": "Flash firmware",
+        "description": "WARNING: Flashing is unvalidated on real hardware and can brick the camera (recovery only over the hardware UART). It is at your own risk. The camera downloads the image from Home Assistant over the local network and restarts by itself; the flash runs in the background and its progress is written to the Home Assistant log.",
+        "data": {
+          "source": "Source",
+          "confirm": "I understand the risk, flash now"
+        },
+        "data_description": {
+          "source": "Latest official image, the saved stock image (restore) or your local image (set it in \"Local image\").",
+          "confirm": "Nothing is sent without this box. Each flash needs its own confirmation."
         }
       }
     },
@@ -134,13 +159,20 @@
       "unknown": "Unexpected error.",
       "firmware_path_not_allowed": "This path is not inside Home Assistant's allowed directories.",
       "firmware_upload_invalid": "This is not a valid firmware image (the camera's checksums do not match). Nothing was stored.",
-      "firmware_upload_missing": "The uploaded file is no longer available. Upload it again."
+      "firmware_upload_missing": "The uploaded file is no longer available. Upload it again.",
+      "firmware_download_failed": "The download failed: {error}",
+      "firmware_confirm_required": "Tick the box to confirm. Nothing was flashed.",
+      "firmware_no_restore": "There is no saved stock image yet. Download the official firmware first or flash it once.",
+      "firmware_no_file": "No usable local image is set. Choose \"Local image (upload or path)\" first.",
+      "firmware_busy": "A firmware flash is already running."
     },
     "abort": {
       "entry_not_loaded": "The camera is not loaded. The password can only be changed while the camera is connected.",
       "password_changed": "The password was changed and confirmed with a new login.",
       "password_not_applied": "The camera kept the old password. Nothing was changed.",
-      "password_unverified": "The new password was sent, but the camera could not confirm it. Check the password in the re-authentication prompt."
+      "password_unverified": "The new password was sent, but the camera could not confirm it. Check the password in the re-authentication prompt.",
+      "firmware_downloaded": "The official firmware was downloaded and saved.",
+      "firmware_flash_started": "The flash was started. The camera downloads the image and restarts by itself; progress and result are in the Home Assistant log."
     }
   },
   "entity": {
@@ -153,12 +185,6 @@
       },
       "mirror_horizontal": {
         "name": "Mirror horizontal"
-      },
-      "flash_firmware": {
-        "name": "Flash firmware"
-      },
-      "download_firmware": {
-        "name": "Download firmware"
       },
       "format_sd_card": {
         "name": "Format SD card"
@@ -249,9 +275,6 @@
       "status_led": {
         "name": "Status LED"
       },
-      "firmware_flash_armed": {
-        "name": "Allow firmware flashing"
-      },
       "record_audio": {
         "name": "Record audio",
         "state_attributes": {
@@ -309,14 +332,6 @@
       }
     },
     "select": {
-      "firmware_source": {
-        "name": "Firmware source",
-        "state": {
-          "official": "Latest official firmware",
-          "restore": "Saved stock image (restore)",
-          "file": "Local image file"
-        }
-      },
       "record_mode": {
         "name": "Recording mode",
         "state": {
@@ -340,11 +355,6 @@
             }
           }
         }
-      }
-    },
-    "update": {
-      "firmware": {
-        "name": "Firmware"
       }
     },
     "time": {
@@ -417,7 +427,7 @@
       "message": "Passwords can only be changed in the integration options, not with this service."
     },
     "firmware_not_armed": {
-      "message": "Flashing is not allowed. Switch on \"Allow firmware flashing\" first; it switches itself off after every flash attempt. Flashing is unvalidated on real hardware, can brick the camera and is at your own risk."
+      "message": "Flashing was not confirmed. Use Configure, then Firmware, then Flash firmware and tick the confirmation. Flashing is unvalidated on real hardware, can brick the camera and is at your own risk."
     },
     "firmware_busy": {
       "message": "A firmware flash is already running."
@@ -551,6 +561,13 @@
         "digest": "Digest (recommended)",
         "basic": "Basic",
         "none": "None"
+      }
+    },
+    "firmware_source": {
+      "options": {
+        "official": "Latest official firmware",
+        "restore": "Saved stock image (restore)",
+        "file": "Local image file"
       }
     }
   }

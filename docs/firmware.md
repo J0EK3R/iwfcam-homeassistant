@@ -12,27 +12,25 @@ Assistant over the local network; Home Assistant itself fetches official images 
 > tell a good image from a wrong one. **Flashing is entirely at your own risk.** Do it only with a camera you can
 > afford to open, and supervise it.
 
-## Entities
+## Where things are (since 0.20.0)
 
-Per camera (Settings -> Devices & services -> iWFCam -> the camera). Since 0.10.0 all firmware entities live on their own
-"Firmware" device (`<camera> Firmware`), linked under the camera device, so they no longer clutter its Configuration section:
+**Information** is shown by normal entities on the "Firmware" device (`<camera> Firmware`, linked under the camera
+device); **actions** (flash, download, local image) are in the options dialog: Settings -> Devices & services -> iWFCam ->
+**Configure** (the gear) -> **Firmware**. There is no update entity and no flash button or arming switch any more.
 
-| Entity | What it does |
+| Entity | What it shows |
 | --- | --- |
-| Firmware (update) | Installed version (read from the camera) next to the latest official version, with the release note when the update service sends one. **Install** flashes the latest official image; Home Assistant shows it only while a newer official version is offered. |
-| Custom firmware (binary sensor, diagnostic) | On when the model string the camera reports has a middle token other than `A`, see below. |
-| Firmware version, Latest official firmware version, Firmware model, Firmware variant (sensors, diagnostic) | Always-visible readouts (the update entity hides its versions when up to date). Installed and latest version are dotted (`1.5.12`); the latest one is unavailable while the update service is unreachable. The model is the full string (`1.5.12 A BH&C`); the variant is its middle token, shown as `stock` for `A` and unchanged otherwise (single or multi character, e.g. `B` or `C01`). No extra network requests. |
-| Firmware source (select, config) | Which source the **Flash firmware** button uses: `official`, `restore` or `file`. |
-| Flash firmware (button, config) | Flashes the selected source. |
-| Saved firmware image (sensor, diagnostic) | The version of the latest official image kept on disk (e.g. `1.5.12`), with the attributes `path`, `size` and `sha256`. Unavailable while nothing is cached. See "Saved official image" below. |
-| Download firmware (button, config) | Fetches the latest official image now and (re)stores it, even when that version is already saved. Flashes nothing. |
-| Allow firmware flashing (switch, config) | The confirmation. Off by default; **Install** and **Flash firmware** are refused until it is on, and it switches itself off after every flash attempt (successful or not). |
+| Firmware version, Latest official firmware version, Firmware model, Firmware variant (sensors) | Installed and latest version are dotted (`1.5.12`); the latest one is unavailable while the update service is unreachable. The model is the full string (`1.5.12 A BH&C`); the variant is its middle token, shown as `stock` for `A` and unchanged otherwise (e.g. `B` or `C01`). No extra network requests. |
+| Custom firmware (binary sensor) | On when the model string the camera reports has a middle token other than `A`, see below. |
+| Saved firmware image (sensor) | The version of the latest official image kept on disk (e.g. `1.5.12`), with the attributes `path`, `size` and `sha256`. Unavailable while nothing is cached. See "Saved official image" below. |
+
+The options menu **Firmware** shows the installed and latest version, the model and the saved image in its text and has three
+entries: **Flash firmware**, **Download the official firmware** and **Local image (upload or path)**.
 
 ## Check the firmware
 
-The Firmware entity looks up the latest official version every 6 hours. It shows `installed_version`, `latest_version` and the
-release note. When the update service cannot be reached the installed version stays visible and the latest version is
-`unknown`; this is no error.
+Home Assistant looks up the latest official version every 6 hours. The sensors show the installed and the latest version. When the update service cannot be reached the installed version stays visible and the latest version is
+unavailable; this is no error.
 
 ## Saved official image (since 0.12.0)
 
@@ -41,7 +39,7 @@ date, so there is an image to flash-test. On every firmware check (every 6 hours
 looks up the latest official version; when it is not yet saved, the image is downloaded, verified like any other
 image (header and body CRC32) and stored as `<config>/iwfcam_firmware/stock_<entry id>.bin` (mode 0600, written
 atomically) next to a small `stock_<entry id>.json` that remembers the version. A saved version is not downloaded
-again. The **Download firmware** button forces a fresh download now.
+again. **Download the official firmware** in the options dialog forces a fresh download now (it flashes nothing).
 
 An up-to-date camera gets no offer from the update service (answer 204). The latest version is then found by asking
 again as if the camera ran the old version `1.5.0` (the service rejects version 0); the model family is still derived
@@ -52,22 +50,25 @@ up-to-date camera every check sends two queries (the normal one answered 204, th
 version is already saved; only the download is skipped.
 
 If the update service cannot be reached or the download fails verification, nothing is written, the previous saved
-image stays and the firmware check carries on normally (the button reports the error). The saved image is only kept
+image stays and the firmware check carries on normally (the download step reports the error). The saved image is only kept
 and displayed. The `official` source ("Latest official firmware") flashes exactly this saved image, see below.
 Removing the camera deletes the saved image.
 
-## Update to the latest official firmware
+## Flash the latest official firmware
 
-1. Switch on **Allow firmware flashing** (this is the confirmation that you accept the warning above).
-2. Press **Install** on the Firmware entity. The Update card offers it only when a newer official version is
-   available. To (re)flash the latest official image at any time, including when the camera is already up to date,
-   select **Latest official firmware** in **Firmware source** and press **Flash firmware**.
+Settings -> Devices & services -> iWFCam -> **Configure** -> **Firmware** -> **Flash firmware**:
 
-Since 0.13.0 the **Flash firmware** route is a one-click action that needs no path and does not depend on a pending
-update. It flashes exactly the saved image reported by the **Saved firmware image**
-sensor. If nothing is saved yet, Home Assistant fetches it from the update service first (and saves it). Only
-when there is no saved image and the update service cannot be reached does the step fail with a message; nothing is
-sent to the camera then.
+1. Choose the source **Latest official firmware** (the other sources are `restore` and the local image file).
+2. Read the warning, tick **I understand the risk, flash now** and submit. Without the tick nothing is sent, and every
+   flash needs its own confirmation.
+
+The flash then runs in the background: the form answers at once ("flash started"), the camera downloads the image and
+restarts by itself, and progress and result are written to the Home Assistant log (a failure, for example an image with a
+wrong checksum, shows up there as an error and nothing is sent to the camera). A second flash while one runs is refused.
+It does not depend on a pending update and works when the camera is already up to date. The official source flashes
+exactly the saved image reported by the **Saved firmware image** sensor. If nothing is saved yet, Home Assistant fetches it
+from the update service first (and saves it); only when there is no saved image and the update service cannot be reached
+does the flash fail (in the log); nothing is sent to the camera then.
 
 Home Assistant uses the saved image, checks it with the camera's own download-time checks (header CRC, length, body
 CRC), keeps a copy as the **restore image**, serves it on the local network and sends the camera the trigger with
@@ -85,16 +86,15 @@ The restore image is the latest verified official image Home Assistant ever down
 download replaces it). It is kept in `<config>/iwfcam_firmware/` and removed when the camera is removed. Never put
 firmware into a repository or share it: it belongs to the vendor.
 
-1. Select `restore` in **Firmware source**.
-2. Switch on **Allow firmware flashing**, press **Flash firmware**.
+In **Flash firmware** choose the source `restore`, tick the confirmation and submit.
 
-If there is no restore image yet, the button fails with a message. Flash **Latest official firmware** at least once
+If there is no restore image yet, the form says so and nothing is sent. Flash **Latest official firmware** at least once
 **before** flashing a custom image; this also works when the camera already runs the latest version.
 
 ## Flash an image of your own
 
-Upload the image in the UI: Settings -> Devices & services -> iWFCam -> Configure -> **Firmware: local image** ->
-**Upload image**. The image is verified with the camera's own checks (an image with wrong checksums is rejected and
+Upload the image in the UI: Settings -> Devices & services -> iWFCam -> Configure -> **Firmware** -> **Local image
+(upload or path)** -> **Upload image**. The image is verified with the camera's own checks (an image with wrong checksums is rejected and
 nothing is stored) and kept in `<config>/iwfcam_firmware/custom_<entry id>.bin`; uploading again replaces it, and
 removing the camera entry deletes it.
 
@@ -105,7 +105,7 @@ kept, so `/config/iwfcam_firmware/custom_<entry id>.bin` works without further s
 that folder are refused). Do not put firmware in `/config/www`: that folder is served over HTTP. If both an upload and a path are given, the
 upload is used and the path is ignored.
 
-Then select `file` in **Firmware source**, switch on **Allow firmware flashing** and press **Flash firmware**. The
+Then choose the source `file` (**Local image file**) in **Flash firmware**, tick the confirmation and submit. The
 image is checked like an official one before anything is sent; an image with wrong checksums is refused.
 
 ## Custom firmware indicator
@@ -113,12 +113,11 @@ image is checked like an official one before anything is sent; an image with wro
 A stock camera reports a model string such as `1.5.12 A BH&C`: `<version> <middle token> <model>`. Patched images
 change the middle token (for example `1.5.12 B BH&C`). The **Custom firmware** binary sensor is on whenever the middle
 token is not `A`; no particular letter is treated as "ours". Its state is `unknown` when the
-model string has no middle token. The sensor and the Firmware entity both carry the model string as the attribute
-`model`.
+model string has no middle token. The sensor carries the model string as the attribute `model`.
 
 ## Limitation: camera firmware must support URL-OTA
 
-Installing or restoring an image works by sending the camera a download URL (the OTA trigger); the camera then
+Flashing or restoring an image works by sending the camera a download URL (the OTA trigger); the camera then
 fetches the image itself. This only works with camera firmware that implements URL-based OTA. Some builds merely
 acknowledge the command and never download anything; Home Assistant then reports that the image was not fetched in
 time. For such cameras use the SD-card method instead (details to follow separately).

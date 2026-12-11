@@ -25,7 +25,7 @@ from homeassistant.components.file_upload import FileUploadData
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import ServiceValidationError
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.iwfcam.const import CONF_FIRMWARE_FILE, CONF_FIRMWARE_UPLOAD, CONF_UID, DOMAIN, FIRMWARE_DIR
@@ -55,11 +55,7 @@ PREFIX = "iwfcam_bh1_fake_0001"
 # Firmware entities live on the "<camera> Firmware" sub-device, so a fresh install
 # derives their entity ids from that device name (existing registry ids are kept).
 FW_PREFIX = f"{PREFIX}_firmware"
-UPDATE = f"update.{FW_PREFIX}_firmware"
 CUSTOM = f"binary_sensor.{FW_PREFIX}_custom_firmware"
-SOURCE = f"select.{FW_PREFIX}_firmware_source"
-FLASH = f"button.{FW_PREFIX}_flash_firmware"
-ARM = f"switch.{FW_PREFIX}_allow_firmware_flashing"
 
 
 def make_image(body: bytes = b"synthetic firmware body" * 20, *, bad_body_crc: bool = False) -> bytes:
@@ -291,47 +287,67 @@ async def camera_fetch(fake: FakeCam, got: list[bytes]) -> None:
         await asyncio.sleep(0.02)
 
 
-async def flash(hass: HomeAssistant, fake: FakeCam, service_call) -> bytes | None:
-    """Run ``service_call`` while the fake camera fetches the image; returns what it downloaded."""
+async def open_step(hass: HomeAssistant, entry: MockConfigEntry, *steps: str) -> dict:
+    """Open the options flow and walk through the menu entries ``steps`` (e.g. "firmware", "firmware_flash")."""
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    for step in steps:
+        result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": step})
+    return result
+
+
+async def submit_flash(hass: HomeAssistant, entry: MockConfigEntry, source: str, confirm: bool = True) -> dict:
+    """Fill in and submit the "Flash firmware" form of the options dialog."""
+    form = await open_step(hass, entry, "firmware", "firmware_flash")
+    assert form["step_id"] == "firmware_flash"
+    return await hass.config_entries.options.async_configure(form["flow_id"], {"source": source, "confirm": confirm})
+
+
+async def flash_source(hass: HomeAssistant, fake: FakeCam, entry: MockConfigEntry, source: str) -> bytes | None:
+    """Confirm a flash of ``source`` in the options dialog while the fake camera fetches the image.
+
+    Returns what the camera downloaded (None when it was never told to).
+    """
+    fake.ota_urls.clear()
     got: list[bytes] = []
     fetcher = asyncio.create_task(camera_fetch(fake, got))
     try:
-        await service_call
+        result = await submit_flash(hass, entry, source)
+        assert result["type"] == "abort" and result["reason"] == "firmware_flash_started"
+        await hass.async_block_till_done(wait_background_tasks=True)  # the flash runs in the background
     finally:
-        await fetcher
+        fetcher.cancel()
+        await asyncio.gather(fetcher, return_exceptions=True)
     return got[0] if got else None
 
 
-async def arm(hass: HomeAssistant) -> None:
-    """Switch the confirmation switch on."""
-    await hass.services.async_call("switch", "turn_on", {"entity_id": ARM}, blocking=True)
+async def test_firmware_infos_are_normal_entities(hass: HomeAssistant, tmp_path: Path) -> None:
+    """Installed / latest / model / variant, the saved image and the custom firmware flag are visible
+    entities (not diagnostic); the update entity and every flash entity are gone."""
+    from homeassistant.helpers import entity_registry as er
 
-
-async def test_update_entity_shows_installed_and_latest(hass: HomeAssistant, tmp_path: Path) -> None:
+    names = ("firmware_version", "latest_official_firmware_version", "firmware_model", "firmware_variant")
     async with firmware_setup(hass, tmp_path, Vendor(make_image())):
-        state = hass.states.get(UPDATE)
-        assert state.state == "on"  # newer official firmware available
-        assert state.attributes["installed_version"] == "1.5.12"
-        assert state.attributes["latest_version"] == "1.5.14"
-        assert state.attributes["release_summary"] == "Bug fixes"
-        assert state.attributes["custom_firmware"] is False
-        assert state.attributes["model"] == "1.5.12 A BH&C"
-        assert hass.states.get(ARM).state == "off"  # flashing is not armed by default
+        assert hass.states.get(f"sensor.{FW_PREFIX}_firmware_version").state == "1.5.12"
+        assert hass.states.get(f"sensor.{FW_PREFIX}_latest_official_firmware_version").state == "1.5.14"
+        assert hass.states.get(f"sensor.{FW_PREFIX}_firmware_model").state == "1.5.12 A BH&C"
+        assert hass.states.get(f"sensor.{FW_PREFIX}_firmware_variant").state == "stock"
+        ent_reg = er.async_get(hass)
+        infos = [f"sensor.{FW_PREFIX}_{n}" for n in names] + [f"sensor.{FW_PREFIX}_saved_firmware_image", CUSTOM]
+        for entity_id in infos:
+            assert ent_reg.async_get(entity_id).entity_category is None, entity_id  # shown on the device page
+        mine = [e for e in ent_reg.entities.values() if e.platform == DOMAIN]
+        assert not [e for e in mine if e.domain == "update"]
+        for key in ("firmware_source", "flash_firmware", "download_firmware", "firmware_flash_armed"):
+            assert not [e for e in mine if e.unique_id.endswith(key)], key
+        assert not hass.states.async_entity_ids("update")
 
 
-async def test_update_entity_up_to_date(hass: HomeAssistant, tmp_path: Path) -> None:
+async def test_up_to_date_and_service_down_show_in_the_sensors(hass: HomeAssistant, tmp_path: Path) -> None:
     async with firmware_setup(hass, tmp_path, Vendor(make_image(), offer=None)):
-        state = hass.states.get(UPDATE)
-        assert state.state == "off"
-        assert state.attributes["installed_version"] == state.attributes["latest_version"] == "1.5.12"
-
-
-async def test_update_entity_service_down(hass: HomeAssistant, tmp_path: Path) -> None:
+        assert hass.states.get(f"sensor.{FW_PREFIX}_latest_official_firmware_version").state == "1.5.12"
     async with firmware_setup(hass, tmp_path, Vendor(make_image(), status=500)):
-        state = hass.states.get(UPDATE)
-        assert state.attributes["installed_version"] == "1.5.12"  # still known
-        assert state.attributes["latest_version"] is None  # service unreachable: unknown, no error
-        assert state.state == "unknown"
+        assert hass.states.get(f"sensor.{FW_PREFIX}_firmware_version").state == "1.5.12"  # still known
+        assert hass.states.get(f"sensor.{FW_PREFIX}_latest_official_firmware_version").state == "unavailable"
 
 
 @pytest.mark.parametrize(("model", "expected"), [(b"1.5.12 A BH&C,", "off"), (b"1.5.12 B BH&C,", "on")])
@@ -339,30 +355,33 @@ async def test_custom_firmware_indicator(hass: HomeAssistant, tmp_path: Path, mo
     async with firmware_setup(hass, tmp_path, Vendor(make_image()), model=model):
         assert hass.states.get(CUSTOM).state == expected
         assert hass.states.get(CUSTOM).attributes["model"] == model.decode().rstrip(",")
-        assert hass.states.get(UPDATE).attributes["custom_firmware"] is (expected == "on")
 
 
-async def test_install_is_refused_until_armed(hass: HomeAssistant, tmp_path: Path) -> None:
-    async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (fake, _):
-        with pytest.raises(HomeAssistantError):
-            await hass.services.async_call("update", "install", {"entity_id": UPDATE}, blocking=True)
-        with pytest.raises(HomeAssistantError):
-            await hass.services.async_call("button", "press", {"entity_id": FLASH}, blocking=True)
+async def test_flash_needs_the_confirmation(hass: HomeAssistant, tmp_path: Path) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (fake, entry):
+        result = await submit_flash(hass, entry, "official", confirm=False)
+        assert result["type"] == "form" and result["errors"] == {"confirm": "firmware_confirm_required"}
+        await hass.async_block_till_done(wait_background_tasks=True)
         assert fake.ota_urls == []  # nothing was sent to the camera
+        assert not entry.runtime_data.firmware.flashing and not entry.runtime_data.firmware.armed
+        # The confirmation is not remembered: the next attempt without it is refused again.
+        again = await submit_flash(hass, entry, "official", confirm=False)
+        assert again["errors"] == {"confirm": "firmware_confirm_required"}
 
 
-async def test_install_official_flashes_and_keeps_a_restore_image(hass: HomeAssistant, tmp_path: Path) -> None:
+async def test_flash_official_flashes_and_keeps_a_restore_image(hass: HomeAssistant, tmp_path: Path) -> None:
     image = make_image()
     async with firmware_setup(hass, tmp_path, Vendor(image)) as (fake, entry):
-        await arm(hass)
-        downloaded = await flash(
-            hass, fake, hass.services.async_call("update", "install", {"entity_id": UPDATE}, blocking=True)
-        )
+        downloaded = await flash_source(hass, fake, entry, "official")
         assert downloaded == image  # the camera fetched exactly the verified official image
         assert len(fake.ota_urls) == 1 and fake.ota_urls[0].endswith("/firmware.bin")
-        assert hass.states.get(ARM).state == "off"  # the confirmation is used up
+        assert not entry.runtime_data.firmware.armed  # the confirmation is used up
         # The official download was saved as the restore image.
         assert entry.runtime_data.firmware.restore_path().read_bytes() == image
+        # A second flash needs its own confirmation: the form is shown again, unconfirmed it does nothing.
+        fake.ota_urls.clear()
+        assert (await submit_flash(hass, entry, "official", confirm=False))["type"] == "form"
+        assert fake.ota_urls == []
 
 
 async def test_sources_route_correctly(hass: HomeAssistant, tmp_path: Path) -> None:
@@ -375,37 +394,48 @@ async def test_sources_route_correctly(hass: HomeAssistant, tmp_path: Path) -> N
     async with firmware_setup(hass, tmp_path, Vendor(official), options=options) as (fake, entry):
         entry.runtime_data.firmware.restore_path().parent.mkdir(parents=True, exist_ok=True)
         entry.runtime_data.firmware.restore_path().write_bytes(restore)
-
-        async def press(source: str) -> bytes | None:
-            fake.ota_urls.clear()
-            await hass.services.async_call(
-                "select", "select_option", {"entity_id": SOURCE, "option": source}, blocking=True
-            )
-            await arm(hass)
-            return await flash(
-                hass, fake, hass.services.async_call("button", "press", {"entity_id": FLASH}, blocking=True)
-            )
-
-        assert hass.states.get(SOURCE).state == "official"  # default
-        assert await press("restore") == restore
-        assert await press("file") == own
-        assert await press("official") == official
+        assert await flash_source(hass, fake, entry, "restore") == restore
+        assert await flash_source(hass, fake, entry, "file") == own
+        assert await flash_source(hass, fake, entry, "official") == official
 
 
-async def test_bad_sources_are_refused_without_sending_anything(hass: HomeAssistant, tmp_path: Path) -> None:
+async def test_missing_sources_are_form_errors_and_nothing_is_sent(hass: HomeAssistant, tmp_path: Path) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (fake, entry):
+        no_restore = await submit_flash(hass, entry, "restore")  # no restore image yet
+        assert no_restore["type"] == "form" and no_restore["errors"] == {"source": "firmware_no_restore"}
+        no_file = await submit_flash(hass, entry, "file")  # no local image configured
+        assert no_file["errors"] == {"source": "firmware_no_file"}
+        assert fake.ota_urls == [] and not entry.runtime_data.firmware.armed
+
+
+async def test_a_bad_image_is_refused_by_the_flash_and_nothing_is_sent(
+    hass: HomeAssistant, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     bad = tmp_path / "bad.bin"
     bad.write_bytes(make_image(bad_body_crc=True))
-    options = {CONF_FIRMWARE_FILE: str(bad)}
-    async with firmware_setup(hass, tmp_path, Vendor(make_image()), options=options) as (fake, _):
-        for source in ("restore", "file"):  # no restore image yet / image with a wrong CRC
-            await hass.services.async_call(
-                "select", "select_option", {"entity_id": SOURCE, "option": source}, blocking=True
-            )
-            await arm(hass)
-            with pytest.raises(HomeAssistantError):
-                await hass.services.async_call("button", "press", {"entity_id": FLASH}, blocking=True)
-            assert hass.states.get(ARM).state == "off"  # disarmed after the failed attempt too
+    async with firmware_setup(hass, tmp_path, Vendor(make_image()), options={CONF_FIRMWARE_FILE: str(bad)}) as (
+        fake,
+        entry,
+    ):
+        result = await submit_flash(hass, entry, "file")  # the path is fine, the image is verified in the flash
+        assert result["type"] == "abort" and result["reason"] == "firmware_flash_started"
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert "firmware flash of" in caplog.text and "failed" in caplog.text  # reported in the log
         assert fake.ota_urls == []
+        assert not entry.runtime_data.firmware.armed and not entry.runtime_data.firmware.flashing
+
+
+async def test_a_second_flash_while_one_runs_is_refused(hass: HomeAssistant, tmp_path: Path) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (fake, entry):
+        got: list[bytes] = []
+        fetcher = asyncio.create_task(camera_fetch(fake, got))
+        first = await submit_flash(hass, entry, "official")
+        assert first["reason"] == "firmware_flash_started"
+        second = await submit_flash(hass, entry, "official")  # the first one is still serving the image
+        assert second["type"] == "form" and second["errors"] == {"base": "firmware_busy"}
+        await hass.async_block_till_done(wait_background_tasks=True)
+        await fetcher
+        assert len(fake.ota_urls) == 1
 
 
 async def test_file_outside_allowed_paths_is_refused(hass: HomeAssistant, tmp_path: Path) -> None:
@@ -413,14 +443,10 @@ async def test_file_outside_allowed_paths_is_refused(hass: HomeAssistant, tmp_pa
     outside.mkdir()
     (outside / "x.bin").write_bytes(make_image())
     options = {CONF_FIRMWARE_FILE: str(outside / "x.bin")}
-    async with firmware_setup(hass, tmp_path, Vendor(make_image()), options=options) as (fake, _):
+    async with firmware_setup(hass, tmp_path, Vendor(make_image()), options=options) as (fake, entry):
         hass.config.allowlist_external_dirs.discard(str(tmp_path))  # the path is no longer allowed
-        await hass.services.async_call(
-            "select", "select_option", {"entity_id": SOURCE, "option": "file"}, blocking=True
-        )
-        await arm(hass)
-        with pytest.raises(HomeAssistantError):
-            await hass.services.async_call("button", "press", {"entity_id": FLASH}, blocking=True)
+        result = await submit_flash(hass, entry, "file")
+        assert result["errors"] == {"source": "firmware_no_file"}
         assert fake.ota_urls == []
 
 
@@ -469,25 +495,18 @@ async def test_stored_path_saves_and_flashes_with_real_rule(hass: HomeAssistant,
     stored.write_bytes(image)
     async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (fake, entry):
         _use_real_allowed_dirs(hass, tmp_path)
-        result = await hass.config_entries.options.async_init(entry.entry_id)
-        result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "firmware"})
+        result = await open_step(hass, entry, "firmware", "firmware_file")
         done = await hass.config_entries.options.async_configure(result["flow_id"], {CONF_FIRMWARE_FILE: str(stored)})
         assert done["type"] == "create_entry"
         assert done["data"][CONF_FIRMWARE_FILE] == str(stored)
         await hass.async_block_till_done()
-        await hass.services.async_call(
-            "select", "select_option", {"entity_id": SOURCE, "option": "file"}, blocking=True
-        )
-        await arm(hass)
-        sent = await flash(hass, fake, hass.services.async_call("button", "press", {"entity_id": FLASH}, blocking=True))
-        assert sent == image
+        assert await flash_source(hass, fake, entry, "file") == image
 
 
 async def test_options_flow_firmware_path(hass: HomeAssistant, tmp_path: Path) -> None:
     async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (_, entry):
-        result = await hass.config_entries.options.async_init(entry.entry_id)
-        result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "firmware"})
-        assert result["step_id"] == "firmware"
+        result = await open_step(hass, entry, "firmware", "firmware_file")
+        assert result["step_id"] == "firmware_file"
         bad = await hass.config_entries.options.async_configure(
             result["flow_id"], {CONF_FIRMWARE_FILE: "/nonexistent-dir/x.bin"}
         )
@@ -513,9 +532,8 @@ def fake_upload(hass: HomeAssistant, tmp_path: Path, content: bytes, file_id: st
 
 
 async def open_firmware_step(hass: HomeAssistant, entry: MockConfigEntry) -> dict:
-    """Open the options flow on its firmware step."""
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    return await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "firmware"})
+    """Open the options flow on the step of the local firmware image."""
+    return await open_step(hass, entry, "firmware", "firmware_file")
 
 
 async def test_uploaded_image_is_stored_and_flashed(hass: HomeAssistant, tmp_path: Path) -> None:
@@ -533,12 +551,7 @@ async def test_uploaded_image_is_stored_and_flashed(hass: HomeAssistant, tmp_pat
         assert stored.read_bytes() == image
         assert not (tmp_path / "uploads" / file_id).exists()  # the temp upload is gone
         await hass.async_block_till_done()
-        await hass.services.async_call(
-            "select", "select_option", {"entity_id": SOURCE, "option": "file"}, blocking=True
-        )
-        await arm(hass)
-        got = await flash(hass, fake, hass.services.async_call("button", "press", {"entity_id": FLASH}, blocking=True))
-        assert got == image
+        assert await flash_source(hass, fake, entry, "file") == image
 
 
 async def test_invalid_upload_is_rejected_and_not_stored(hass: HomeAssistant, tmp_path: Path) -> None:
@@ -586,7 +599,7 @@ async def test_raw_command_service_refuses_the_flash_command(hass: HomeAssistant
 
 
 async def test_firmware_entities_live_on_linked_firmware_device(hass: HomeAssistant, tmp_path: Path) -> None:
-    """All firmware entities sit on the "<uid>_firmware" sub-device, linked under the camera device."""
+    """All firmware entities (infos only) sit on the "<uid>_firmware" sub-device, linked under the camera device."""
     from homeassistant.helpers import device_registry as dr
     from homeassistant.helpers import entity_registry as er
 
@@ -601,19 +614,11 @@ async def test_firmware_entities_live_on_linked_firmware_device(hass: HomeAssist
         assert camera is not None and fw_dev is not None and camera.id != fw_dev.id
         assert fw_dev.via_device_id == camera.id  # linked under the camera device
         assert fw_dev.name == f"iWFCam {UID} Firmware"
-        extras = [f"button.{FW_PREFIX}_download_firmware", f"sensor.{FW_PREFIX}_saved_firmware_image"]
-        for entity_id in [UPDATE, CUSTOM, SOURCE, ARM, FLASH, *sensors, *extras]:
+        extras = [f"sensor.{FW_PREFIX}_saved_firmware_image"]
+        for entity_id in [CUSTOM, *sensors, *extras]:
             assert ent_reg.async_get(entity_id).device_id == fw_dev.id, entity_id
         # Everything that is not firmware stays on the camera device.
         on_camera = [e for e in er.async_entries_for_device(ent_reg, camera.id)]
         assert on_camera, "camera device lost its own entities"
         assert not any("firmware" in e.entity_id for e in on_camera)
-        assert {e.entity_id for e in er.async_entries_for_device(ent_reg, fw_dev.id)} == {
-            UPDATE,
-            CUSTOM,
-            SOURCE,
-            ARM,
-            FLASH,
-            *sensors,
-            *extras,
-        }
+        assert {e.entity_id for e in er.async_entries_for_device(ent_reg, fw_dev.id)} == {CUSTOM, *sensors, *extras}
