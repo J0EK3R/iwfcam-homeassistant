@@ -715,6 +715,7 @@ class IWFCamClient:
                 err = result_error(response.result)
                 if err is None:
                     session.id = response.session
+                    session.reliable.session = response.session  # reliable frames carry the session id
                     if self.accepted_password is None and self._password is None:
                         if candidate == DEFAULT_CAMERA_PASSWORD:
                             _LOGGER.warning(

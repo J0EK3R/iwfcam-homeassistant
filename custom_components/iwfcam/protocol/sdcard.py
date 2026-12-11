@@ -334,10 +334,9 @@ def parse_sd_files(payload: bytes) -> tuple[list[SdFile], int]:
 
 # -------------------------------------------------------- control over reliable frames
 
-# A type 3 record whose u32 at 0x0c is this value carries a control datagram (or the live / playback
-# stream, which uses channel 2): only channel 1 frames are control replies.
+# A type 3 record whose u32 at 0x0c is this value belongs to the reliable layer (the list reply and the
+# playback stream); its u32 at 0x08 is the session id of the connection.
 RELIABLE_SUBTYPE = 0x00030001
-RELIABLE_CONTROL_CHANNEL = 1
 _RELIABLE_CLASSIFY_LEN = 0x20  # enough to read the subtype
 _RELIABLE_HEADER_LEN = 0x24  # up to the payload
 RELIABLE_MAX_FRAGMENTS = 1024
@@ -370,7 +369,8 @@ class ReliableControlReassembler:
     """Reassembles control datagrams carried by reliable frames, merging the camera's repetitions.
 
     ONE datagram is split into several frames of at most 0x408 payload bytes. Per frame (offsets
-    from ``2TEG``): ``+0x08`` channel (1 = control reply, the stream uses 2), ``+0x10`` pktid (low 16
+    from ``2TEG``): ``+0x08`` the session id of the connection (the id the camera gave at login, not a
+    fixed channel: frames of another session are ignored), ``+0x10`` pktid (low 16
     bits = message id, the id to acknowledge; high 16 bits = fragment index), ``+0x14`` length of THIS
     fragment's payload, ``+0x18`` fragment count, ``+0x1c`` reserved, ``+0x20`` total payload length
     (repeated on every fragment), ``+0x24`` the payload. The camera sends all fragments up front and
@@ -381,7 +381,8 @@ class ReliableControlReassembler:
     different total or count starts a new collection. Memory is bounded.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, session: int | None = None) -> None:
+        self.session = session  # set after the login; None takes no frame
         self._pending: dict[tuple[int, int], _Pending] = {}
         self.stored = 0  # fragments stored so far (new indices only): the progress of a transfer
 
@@ -389,10 +390,10 @@ class ReliableControlReassembler:
         """Feed one frame (a complete type 3 record); return the datagram it completed, if any."""
         if not is_reliable_control(raw) or len(raw) < _RELIABLE_HEADER_LEN:
             return None
-        channel, _subtype, pktid, fraglen, count = struct.unpack_from("<IIIII", raw, 0x08)
+        session, _subtype, pktid, fraglen, count = struct.unpack_from("<IIIII", raw, 0x08)
         (total,) = struct.unpack_from("<I", raw, 0x20)
-        if channel != RELIABLE_CONTROL_CHANNEL:
-            return None  # the live / playback stream shares the subtype
+        if session != self.session:
+            return None  # a frame of another session
         for key in [k for k, item in self._pending.items() if now - item.updated > RELIABLE_EXPIRY]:
             del self._pending[key]
         index = pktid >> 16  # the low 16 bits are the message id: only needed for the ACK
@@ -426,6 +427,8 @@ def parse_control_datagram(datagram: bytes) -> ControlRecord:
     """Decode a reassembled control datagram: ``u32 type | class | sub | plen | flag | payload``."""
     _need(datagram, _DATAGRAM_HEADER_LEN, "control datagram")
     rec_type, cls, sub, plen = struct.unpack_from("<IIII", datagram, 0)
+    if rec_type not in (1, 2):  # a control record or its answer; a stray stream frame starts with a JPEG
+        raise ShortPacketError("not a control datagram")
     payload = bytes(datagram[_DATAGRAM_HEADER_LEN : _DATAGRAM_HEADER_LEN + plen])
     return ControlRecord(rec_type, 0, cls, sub, payload, b"")
 

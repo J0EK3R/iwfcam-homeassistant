@@ -170,15 +170,15 @@ def sd_list_payload(files=SAMPLE_FILES) -> bytes:
     return bytes(out) + bytes(8)
 
 
-def reliable_frame(msg: int, datagram: bytes, index: int, size: int = 0x408, *, channel: int = 1) -> bytes:
+def reliable_frame(msg: int, datagram: bytes, index: int, size: int = 0x408, *, session: int = 1) -> bytes:
     """Fragment ``index`` (of ``size`` payload bytes) of a control datagram as a type 3 frame.
 
-    Layout: channel, subtype 0x00030001, pktid = message id | index << 16, length of this fragment,
-    fragment count, reserved 0, total length (repeated on every fragment), payload.
+    Layout: the session id of the connection, subtype 0x00030001, pktid = message id | index << 16,
+    length of this fragment, fragment count, reserved 0, total length (repeated on every fragment), payload.
     """
     count = -(-len(datagram) // size)
     chunk = datagram[index * size : (index + 1) * size]
-    body = struct.pack("<7I", channel, 0x00030001, msg | index << 16, len(chunk), count, 0, len(datagram))
+    body = struct.pack("<7I", session, 0x00030001, msg | index << 16, len(chunk), count, 0, len(datagram))
     return build_record(RECORD_MEDIA, body + chunk)
 
 
@@ -261,6 +261,7 @@ class FakeCamConfig:
     brightness: int = 50
     contrast: int = 50
     # SD card model (class 0x0f). sd_enabled=False is a camera without SD support: it never answers class 0x0f.
+    session_id: int = 1  # the session id the camera gives at login (it is also in the reliable frames)
     sd_enabled: bool = False
     no_card: bool = False  # card slot empty: size / free 0 / 0, empty list
     sd_size: int = 30434  # MiB
@@ -450,7 +451,7 @@ class FakeCam:
         ok = password_ok and not full
         resp = bytearray(build_login_header(CMD_CONNECT_RESPONSE, 84)) + bytearray(84)
         result = 2 if full else 3  # 2 = all slots in use, 3 = wrong password
-        struct.pack_into("<II", resp, 0x14, 0 if ok else result, 1 if ok else 0)
+        struct.pack_into("<II", resp, 0x14, 0 if ok else result, self.cfg.session_id if ok else 0)
         if ok:
             self.client = addr
             self.slots.add(addr)
@@ -692,7 +693,10 @@ class FakeCam:
         for rnd in range(60 if self.cfg.sd_lossy else 8):
             self._pktid += 1
             pktid = self._pktid & 0xFFFF
-            frames = [reliable_frame(pktid, datagram, i, frag) for i in range(-(-len(datagram) // frag))]
+            frames = [
+                reliable_frame(pktid, datagram, i, frag, session=self.cfg.session_id)
+                for i in range(-(-len(datagram) // frag))
+            ]
             lose = len(frames) > 1 and (self.cfg.sd_never_complete or (self.cfg.sd_drop_first and rnd == 0))
             if self.cfg.sd_lossy and len(frames) > 1:
                 frames = [f for f in frames if rng.random() >= self.cfg.sd_loss]  # never complete: repetitions go on

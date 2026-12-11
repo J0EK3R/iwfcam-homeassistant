@@ -152,7 +152,7 @@ def test_file_list_count_rules() -> None:
 
 def test_reliable_single_frame_golden() -> None:
     assert is_reliable_control(LIST_FRAME_SINGLE) and reliable_ack_id(LIST_FRAME_SINGLE) == 1
-    reasm = ReliableControlReassembler()
+    reasm = ReliableControlReassembler(session=1)
     datagram = reasm.add(LIST_FRAME_SINGLE, 0.0)
     rec = parse_control_datagram(datagram)
     assert (rec.type, rec.cls, rec.sub, len(rec.payload)) == (2, CLASS_SD, SUB_SD_LIST, 668)
@@ -163,13 +163,13 @@ def test_reliable_single_frame_golden() -> None:
 @pytest.mark.parametrize("order", [("a", "b"), ("b", "a"), ("a", "a", "b", "b")])
 def test_reliable_fragments_any_order(order: tuple[str, ...]) -> None:
     frames = {"a": LIST_FRAME_A, "b": LIST_FRAME_B}
-    reasm = ReliableControlReassembler()
+    reasm = ReliableControlReassembler(session=1)
     out = [d for key in order if (d := reasm.add(frames[key], 0.0)) is not None]
     assert len(out) == 1 and len(parse_control_datagram(out[0]).payload) == 668
 
 
 def test_reliable_lost_fragment_then_resend_with_new_id() -> None:
-    reasm = ReliableControlReassembler()
+    reasm = ReliableControlReassembler(session=1)
     assert reasm.add(LIST_FRAME_A, 0.0) is None
     assert reasm.add(LIST_FRAME_SINGLE, 1.0) is not None  # a re-send arrives with another packet id
     assert reasm.add(reliable_frame(99, bytes(100), 0, 10), 100.0) is None  # the old partial collection expired
@@ -177,10 +177,10 @@ def test_reliable_lost_fragment_then_resend_with_new_id() -> None:
 
 
 def test_reliable_rejects_malformed_and_is_bounded() -> None:
-    reasm = ReliableControlReassembler()
+    reasm = ReliableControlReassembler(session=1)
     assert reasm.add(reliable_frame(1, bytes(0xD1A0 + 0x41), 0), 0.0) is None  # oversize announcement
     assert reasm.add(reliable_frame(2, bytes(0), 0), 0.0) is None  # an empty datagram
-    assert reasm.add(reliable_frame(3, bytes(100), 0, channel=2), 0.0) is None  # the stream, not a control reply
+    assert reasm.add(reliable_frame(3, bytes(100), 0, session=2), 0.0) is None  # a frame of another session
     bad = bytearray(reliable_frame(4, bytes(100), 0))
     bad[0x20:0x24] = (99).to_bytes(4, "little")  # the lengths do not add up to the total
     assert reasm.add(bytes(bad), 0.0) is None and len(reasm._pending) == 0
@@ -323,12 +323,12 @@ def test_fragment_length_is_not_the_datagram_total() -> None:
     complete only when all fragments are there (their lengths add up to the total), in any order."""
     frames = [LIST21_FRAME_0, LIST21_FRAME_1, LIST21_FRAME_2]
     for order in ((0, 1, 2), (2, 1, 0), (1, 0, 2), (0, 0, 1, 1, 2, 2, 0)):
-        reasm = ReliableControlReassembler()
+        reasm = ReliableControlReassembler(session=1)
         got = [d for i in order if (d := reasm.add(frames[i], 0.0)) is not None]
         assert len(got) == 1
         files, declared = parse_sd_files(parse_control_datagram(got[0]).payload)
         assert (declared, len(files)) == (21, 21)
-    reasm = ReliableControlReassembler()
+    reasm = ReliableControlReassembler(session=1)
     assert reasm.add(frames[0], 0.0) is None and reasm.add(frames[1], 0.0) is None  # not after fragment 0
     assert reasm.add(STREAM_FRAME_CHANNEL2, 0.0) is None and is_reliable_control(STREAM_FRAME_CHANNEL2)
 
@@ -380,16 +380,35 @@ def _repeat(frame: bytes, msg: int) -> bytes:
 def test_fragments_are_merged_across_repetitions() -> None:
     """Every repetition loses other fragments; the union of the repetitions completes the list."""
     frames = [LIST21_FRAME_0, LIST21_FRAME_1, LIST21_FRAME_2]
-    reasm = ReliableControlReassembler()
+    reasm = ReliableControlReassembler(session=1)
     assert reasm.add(_repeat(frames[0], 0x10), 0.0) is None
     assert reasm.add(_repeat(frames[2], 0x10), 0.0) is None
     datagram = reasm.add(_repeat(frames[1], 0x11), 2.0)  # the next repetition brings the missing middle one
     files, declared = parse_sd_files(parse_control_datagram(datagram).payload)
     assert (declared, len(files)) == (21, 21)
     # A list that changed (another total length) is a different collection and is not mixed in.
-    reasm = ReliableControlReassembler()
+    reasm = ReliableControlReassembler(session=1)
     reasm.add(frames[0], 0.0)
     other = bytearray(frames[1])
     other[0x20:0x24] = (3000).to_bytes(4, "little")
     assert reasm.add(bytes(other), 0.0) is None and reasm.add(frames[2], 0.0) is None
     assert len(reasm._pending) == 2
+
+
+@pytest.mark.parametrize("session", [1, 2, 3, 7, 8])
+def test_reassembly_uses_the_session_of_the_connection(session: int) -> None:
+    """The +0x08 field is the session id the camera gave at login, not a fixed channel."""
+    datagram = b"".join(  # a small control datagram: type 2, class 0x0f, sub 2, an empty list payload
+        [struct.pack("<5I", 2, 0x0F, 2, 12, 0), struct.pack("<III", 0, 1, 1)]
+    )
+    own = ReliableControlReassembler(session=session)
+    foreign = ReliableControlReassembler(session=session % 8 + 1)
+    frames = [reliable_frame(0x10, datagram, 0, session=session)]
+    assert foreign.add(frames[0], 0.0) is None
+    assert own.add(frames[0], 0.0) == datagram
+    assert ReliableControlReassembler().add(frames[0], 0.0) is None  # no session known yet: nothing is taken
+
+
+def test_a_stray_stream_frame_is_not_a_control_datagram() -> None:
+    with pytest.raises(ShortPacketError):
+        parse_control_datagram(b"\xff\xd8\xff\xe0" + bytes(40))

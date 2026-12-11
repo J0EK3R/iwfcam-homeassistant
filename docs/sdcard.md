@@ -49,9 +49,9 @@ the status poll is not delayed by it.
 ## Recordings list and format result
 
 A long list is ONE control datagram that the camera splits into reliable frames of at most 1032 payload bytes (a list of 67
-recordings is 8 frames, only 9 entries fit into the first one). Each frame has the channel (1 for the list), the message
+recordings is 8 frames, only 9 entries fit into the first one). Each frame has the session id of the connection (not a fixed channel), the message
 id and the fragment index in the pktid, its own length, the fragment count and the total length. The integration
-acknowledges every frame and collects the fragments of channel 1. The camera repeats the whole set (with a new message
+acknowledges every frame and collects the fragments of the own session. The camera repeats the whole set (with a new message
 id) until it is acknowledged, and a few fragments are lost in every repetition (425 recordings are 46 fragments), so the
 fragments are merged by index across the repetitions of the same list; the list is taken when all fragments are there
 and add up to the total. The read may take up to 120 s (a card with ~440 recordings needed about a minute) and gives

@@ -432,3 +432,13 @@ async def test_list_gives_up_when_nothing_arrives_anymore(make_cam, monkeypatch:
     with pytest.raises(SdListError):
         await _client(fake).async_list_sd_files(wait=60)
     assert time.monotonic() - started < 8  # the stall limit ended it, not the cap
+
+
+@pytest.mark.parametrize("session", [1, 2, 3, 7])
+async def test_large_list_works_with_every_session_id(make_cam, session: int) -> None:
+    """Regression of the hard-coded channel: the list (46 lossy fragments) must arrive whatever session
+    id the camera gives at login."""
+    fake = await make_cam(session_id=session, sd_files=_files(437), sd_lossy=True)
+    client = _client(fake)
+    files = await client.async_list_sd_files(wait=20)
+    assert len(files) == 437
