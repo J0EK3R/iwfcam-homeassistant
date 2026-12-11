@@ -81,7 +81,7 @@ async def test_browse_camera_day_recording(hass: HomeAssistant) -> None:
         first = day.children[0]  # newest first
         assert first.identifier == f"{entry.entry_id}/{DAY}/{SAMPLE_FILES[-1][0]}"
         assert first.title == "08:35:19 (180 s, 45 kB)"  # camera local time, as listed
-        assert first.can_play and not first.can_expand and first.media_content_type == "video/x-msvideo"
+        assert first.can_play and not first.can_expand and first.media_content_type == "video/mp4"
         assert first.thumbnail is None  # the camera does not implement thumbnails
         with pytest.raises(Exception, match="Unknown day"):
             await source.async_browse_media(_item(hass, f"{entry.entry_id}/2000-01-01"))
@@ -369,3 +369,131 @@ async def test_the_device_page_links_to_the_media_browser(hass: HomeAssistant) -
 
         device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, UID)})
         assert device is not None and device.configuration_url == "homeassistant://navigate/media-browser"
+
+
+# ------------------------------------------------- transcoding to MP4 (ffmpeg is mocked)
+
+MP4_BYTES = b"\x00\x00\x00\x18ftypmp42" + bytes(range(256)) * 8  # starts like an MP4
+
+
+@pytest.fixture
+def ffmpeg(monkeypatch: pytest.MonkeyPatch):
+    """A mocked ffmpeg: the binary is "found", running it writes a made-up MP4 and records the command."""
+    from custom_components.iwfcam import recording_store as rs
+
+    class Mock:
+        def __init__(self) -> None:
+            self.calls: list[list[str]] = []
+            self.code = 0
+            self.available = True
+
+    mock = Mock()
+
+    async def fake_run(self, args: list[str]) -> tuple[int, str]:
+        mock.calls.append(args)
+        if mock.code == 0:
+            Path(args[-1]).write_bytes(MP4_BYTES)  # the output is the last argument
+        return mock.code, "" if mock.code == 0 else "Invalid data found"
+
+    monkeypatch.setattr(rs, "find_ffmpeg", lambda hass: "/usr/bin/ffmpeg-mock" if mock.available else None)
+    monkeypatch.setattr(rs.IWFCamRecordingStore, "_run_ffmpeg", fake_run)
+    return mock
+
+
+async def test_resolve_transcodes_once_and_plays_mp4(hass: HomeAssistant, ffmpeg) -> None:
+    async with _camera(hass) as (fake, entry):
+        source = await async_get_media_source(hass)
+        identifier = f"{entry.entry_id}/{DAY}/{NAME}"
+        play = await source.async_resolve_media(_item(hass, identifier))
+        assert play.mime_type == "video/mp4"
+        assert play.url == f"/api/iwfcam/recording/{entry.entry_id}/{NAME.replace('.avi', '.mp4')}"
+        folder = Path(hass.config.path(RECORDINGS_DIR)) / entry.entry_id
+        assert (folder / NAME.replace(".avi", ".mp4")).read_bytes() == MP4_BYTES
+        assert not list(folder.glob("*.part"))
+        (command,) = ffmpeg.calls
+        assert command[0] == "/usr/bin/ffmpeg-mock" and str(folder / NAME) in command
+        for part in ("libx264", "yuv420p", "+faststart", "0:a:0?", "veryfast"):
+            assert part in command, part
+        # The second resolve reuses the MP4: no new transcode and no new download.
+        requests = len(fake.download_requests)
+        again = await source.async_resolve_media(_item(hass, identifier))
+        assert again.url == play.url and len(ffmpeg.calls) == 1 and len(fake.download_requests) == requests
+
+
+async def test_concurrent_resolves_share_one_transcode(hass: HomeAssistant, ffmpeg) -> None:
+    async with _camera(hass) as (_fake, entry):
+        store = entry.runtime_data.recording_store
+        results = await asyncio.gather(*(store.async_get_playable(NAME) for _ in range(4)))
+        assert len({r[0] for r in results}) == 1 and all(r[1] == "video/mp4" for r in results)
+        assert len(ffmpeg.calls) == 1
+
+
+async def test_without_ffmpeg_the_avi_is_delivered_and_logged(
+    hass: HomeAssistant, ffmpeg, caplog: pytest.LogCaptureFixture
+) -> None:
+    ffmpeg.available = False
+    async with _camera(hass) as (_fake, entry):
+        source = await async_get_media_source(hass)
+        play = await source.async_resolve_media(_item(hass, f"{entry.entry_id}/{DAY}/{NAME}"))
+        assert play.mime_type == "video/x-msvideo" and play.url.endswith(NAME)
+        assert "Playback needs ffmpeg" in caplog.text and "not playable in a browser" in caplog.text
+        assert ffmpeg.calls == []
+
+
+async def test_a_failed_transcode_falls_back_to_the_avi_without_retrying(
+    hass: HomeAssistant, ffmpeg, caplog: pytest.LogCaptureFixture
+) -> None:
+    ffmpeg.code = 1
+    async with _camera(hass) as (_fake, entry):
+        store = entry.runtime_data.recording_store
+        path, mime = await store.async_get_playable(NAME)
+        assert mime == "video/x-msvideo" and path.name == NAME and "could not transcode" in caplog.text
+        folder = Path(hass.config.path(RECORDINGS_DIR)) / entry.entry_id
+        assert not list(folder.glob("*.mp4*")) and store._shared.reserved == {}
+        await store.async_get_playable(NAME)  # not tried again on every play
+        assert len(ffmpeg.calls) == 1
+
+
+async def test_the_view_serves_the_mp4_with_range(hass: HomeAssistant, hass_client, ffmpeg) -> None:
+    async with _camera(hass) as (_fake, entry):
+        client = await hass_client()
+        url = f"/api/iwfcam/recording/{entry.entry_id}/{NAME.replace('.avi', '.mp4')}"
+        response = await client.get(url)
+        assert response.status == 200 and response.headers["Content-Type"] == "video/mp4"
+        assert await response.read() == MP4_BYTES
+        ranged = await client.get(url, headers={"Range": "bytes=4-11"})
+        assert ranged.status == 206 and await ranged.read() == MP4_BYTES[4:12]
+        # The AVI itself is still available under its own name.
+        avi = await client.get(f"/api/iwfcam/recording/{entry.entry_id}/{NAME}")
+        assert avi.headers["Content-Type"] == "video/x-msvideo" and len(ffmpeg.calls) == 1
+
+
+async def test_the_view_falls_back_to_the_avi_for_an_mp4_url_without_ffmpeg(
+    hass: HomeAssistant, hass_client, ffmpeg
+) -> None:
+    ffmpeg.available = False
+    async with _camera(hass) as (_fake, entry):
+        client = await hass_client()
+        response = await client.get(f"/api/iwfcam/recording/{entry.entry_id}/{NAME.replace('.avi', '.mp4')}")
+        assert response.status == 200 and response.headers["Content-Type"] == "video/x-msvideo"
+        assert await response.read() == fake_file(NAME, SIZE)
+
+
+async def test_the_transcoded_mp4_counts_against_the_quota(hass: HomeAssistant, ffmpeg) -> None:
+    async with _camera(hass) as (_fake, entry):
+        store = entry.runtime_data.recording_store
+        store.cache.quota = 100_000  # room for the AVI of ~45 kB plus its MP4 (~2 kB here), but not for two AVIs
+        await store.async_get_playable(NAME)
+        mp4 = store.cache.mp4_path(entry.entry_id, NAME)
+        assert mp4.exists() and store.cache.used() == SIZE + len(MP4_BYTES)
+        await store.async_get_playable(SAMPLE_FILES[1][0])  # the next one evicts the least recently used files
+        assert store.cache.used() <= store.cache.quota
+        assert store._shared.reserved == {}
+
+
+async def test_the_command_line_helper(hass: HomeAssistant) -> None:
+    from custom_components.iwfcam.recording_store import transcode_args
+
+    args = transcode_args("ffmpeg", Path("/c/in.avi"), Path("/c/out.mp4.part"))
+    assert args[:2] == ["ffmpeg", "-nostdin"] and args[-1] == "/c/out.mp4.part"
+    assert args[args.index("-i") + 1] == "/c/in.avi" and args[args.index("-f") + 1] == "mp4"

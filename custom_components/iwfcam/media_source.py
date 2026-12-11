@@ -3,9 +3,10 @@
 Browse tree: iWFCam -> camera -> day -> recording. The list comes from the recordings coordinator
 (read every 15 minutes, or with the refresh button). Resolving a recording downloads it into the
 cache (see :mod:`.recording_store`) and returns a Home Assistant URL that serves the file with
-``Range`` support as ``video/x-msvideo``. The recordings are Motion-JPEG in an AVI container: the
-file is delivered as it is, there is no conversion to MP4, and whether a player can show it
-depends on the player. Times are the camera's local wall clock (naive, never converted).
+``Range`` support. The recordings are Motion-JPEG in an AVI container, which browsers cannot play:
+the AVI is transcoded once to H.264 / MP4 with ffmpeg and served as ``video/mp4`` (see
+:meth:`.recording_store.IWFCamRecordingStore.async_get_playable`). Without ffmpeg the AVI is delivered
+as it is and the log says so. Times are the camera's local wall clock (naive, never converted).
 There are no thumbnails: the camera tested does not implement the thumbnail request.
 """
 
@@ -25,7 +26,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from .const import DOMAIN, RECORDING_MIME, RECORDING_URL
+from .const import DOMAIN, PLAYBACK_MIME, RECORDING_URL
 from .coordinator import IWFCamConfigEntry
 from .protocol import SdFile
 
@@ -48,7 +49,7 @@ def _node(
         domain=DOMAIN,
         identifier=identifier,
         media_class=media_class,
-        media_content_type=RECORDING_MIME if play else "",
+        media_content_type=PLAYBACK_MIME if play else "",
         title=title,
         can_play=play,
         can_expand=expand,
@@ -92,10 +93,11 @@ class IWFCamMediaSource(MediaSource):
         if entry is None:
             raise Unresolvable("Unknown camera")
         try:
-            await entry.runtime_data.recording_store.async_get(parts[2])
+            path, mime = await entry.runtime_data.recording_store.async_get_playable(parts[2])
         except HomeAssistantError as err:
             raise Unresolvable(str(err)) from err
-        return PlayMedia(RECORDING_URL.format(entry_id=entry.entry_id, name=parts[2]), RECORDING_MIME)
+        # The MP4 (transcoded, plays in a browser) or, without ffmpeg, the AVI: the URL names the file served.
+        return PlayMedia(RECORDING_URL.format(entry_id=entry.entry_id, name=path.name), mime)
 
     async def async_browse_media(self, item: MediaSourceItem) -> BrowseMediaSource:
         """Root -> cameras, camera -> days, day -> recordings."""

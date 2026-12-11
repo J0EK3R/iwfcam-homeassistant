@@ -69,8 +69,7 @@ was already empty this holds at once, so it shows the card state, not that data 
 
 Open **Media** in Home Assistant and choose **iWFCam**: camera, then day, then recording (newest first, times are the
 camera's local clock). Playing a recording downloads it from the card into a cache on the Home Assistant host
-(`<config>/iwfcam_recordings/<camera>/`) and serves it with `Range` support as `video/x-msvideo`; the next play uses the
-cached file. The download is read-only towards the card: the camera sends one chunk of about 900 bytes per request, so the
+(`<config>/iwfcam_recordings/<camera>/`) and plays it as MP4 (see "Playback" below) with `Range` support; the next play uses the cached files. The download is read-only towards the card: the camera sends one chunk of about 900 bytes per request, so the
 integration asks chunk by chunk until the size from the recordings list is reached (the size inside the AVI header is a
 placeholder and not used), checks size and AVI header and only then moves the file into place. A failed or interrupted
 download leaves nothing behind; one download runs at a time, concurrent requests for the same file share it, and a
@@ -80,11 +79,19 @@ The cache size is the option **Recording cache size** (default 1024 MB, 100 to 2
 used recordings are deleted; a recording larger than the whole cache is refused. Removing the camera from Home Assistant
 deletes its cached recordings.
 
-**Limits.** The recordings are Motion-JPEG in an AVI container. The file is delivered unchanged; there is no conversion to
-MP4, and browsers and some players cannot play AVI. Whether a recording plays depends on the player (VLC and ffmpeg based
-players can; the Home Assistant web player may not). Throughput is limited by the one-chunk-per-request transfer. There
-are **no thumbnails**: the camera firmware tested does not implement the thumbnail request. Playback streaming from the
-card is not part of this version.
+**Playback (since 0.21.0).** The recordings are Motion-JPEG in an AVI container, which browsers and most players cannot
+play. When you play a recording the integration therefore transcodes the AVI **once** to H.264 / MP4 with ffmpeg
+(`libx264`, `yuv420p`, `+faststart`, the first audio track if there is one) and serves the MP4 as `video/mp4` with `Range`
+support. The ffmpeg binary is the one configured for Home Assistant's ffmpeg integration. The MP4 is kept in the cache
+next to the AVI (it counts against the cache size and is reused, so a recording is transcoded only once; a transcode runs
+at most one at a time and uses CPU). **Without ffmpeg on the host, or if a transcode fails, the AVI itself is delivered**
+and the log says "Playback needs ffmpeg; AVI/MJPEG is not playable in a browser" (no crash, but the player will not show
+a picture). The `iwfcam.download_recording` service and the URL of the AVI still give the original file.
+
+**Limits.** Throughput is limited by the one-chunk-per-request transfer, and a long recording takes a while to download
+and transcode before it starts. There are **no thumbnails**: the camera firmware tested does not implement the thumbnail
+request. Streaming a recording straight from the card is not part of the Home Assistant integration (the bridge can do it
+with `sdcard play`).
 
 ## Services
 

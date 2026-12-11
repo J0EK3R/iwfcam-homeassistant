@@ -28,17 +28,23 @@ class IWFCamRecordingView(HomeAssistantView):
         """Return the recording; 404 for an unknown camera or name, 503 when it cannot be fetched."""
         hass = request.app[KEY_HASS]
         entry = hass.config_entries.async_get_entry(entry_id)
+        playable = name.endswith(".mp4")  # the transcoded recording, or the AVI as a fallback without ffmpeg
+        avi_name = name[: -len(".mp4")] + ".avi" if playable else name
         if (
             entry is None
             or entry.domain != DOMAIN
             or entry.state is not ConfigEntryState.LOADED
-            or not valid_recording_name(name)
+            or not valid_recording_name(avi_name)
         ):
             raise web.HTTPNotFound
+        store = entry.runtime_data.recording_store
         try:
-            path = await entry.runtime_data.recording_store.async_get(name)
+            if playable:
+                path, mime = await store.async_get_playable(avi_name)
+            else:
+                path, mime = await store.async_get(avi_name), RECORDING_MIME
         except HomeAssistantError as err:
             if err.translation_key == "sd_recording_unknown":
                 raise web.HTTPNotFound from err
             raise web.HTTPServiceUnavailable(reason=err.translation_key or "unavailable") from err
-        return web.FileResponse(path, headers={"Content-Type": RECORDING_MIME})
+        return web.FileResponse(path, headers={"Content-Type": mime})

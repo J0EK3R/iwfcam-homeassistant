@@ -92,6 +92,7 @@ DEFAULT_RECORDING_CACHE_MB: Final = 1024
 MIN_RECORDING_CACHE_MB: Final = 100
 MAX_RECORDING_CACHE_MB: Final = 20000
 RECORDING_MIME: Final = "video/x-msvideo"  # the recordings are AVI (Motion-JPEG)
+PLAYBACK_MIME: Final = "video/mp4"  # what the media browser plays: the AVI transcoded to H.264 / MP4
 RECORDING_URL: Final = "/api/iwfcam/recording/{entry_id}/{name}"
 
 # The device page link ("Visit device") opens the media browser in the app (recordings of the SD card).

@@ -21,6 +21,7 @@ import os
 import shutil
 import threading
 from collections.abc import Mapping
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -28,7 +29,7 @@ from typing import TYPE_CHECKING
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from .const import DOMAIN, RECORDINGS_DIR
+from .const import DOMAIN, PLAYBACK_MIME, RECORDING_MIME, RECORDINGS_DIR
 from .protocol import (
     CameraNotFoundError,
     IWFCamClient,
@@ -44,6 +45,42 @@ if TYPE_CHECKING:  # only for the annotation: coordinator.py imports this module
 _LOGGER = logging.getLogger(__name__)
 
 _FLUSH_BYTES = 256 * 1024  # downloaded data is written to disk in blocks of about this size
+
+
+TRANSCODE_TIMEOUT = 900.0  # seconds after which a transcode is stopped
+
+
+def find_ffmpeg(hass: HomeAssistant) -> str | None:
+    """The ffmpeg binary: the one configured for Home Assistant's ffmpeg integration, else ``ffmpeg``.
+
+    Returns None when it is not installed on the host (blocking: run in an executor).
+    """
+    binary = "ffmpeg"
+    try:
+        from homeassistant.components.ffmpeg import get_ffmpeg_manager
+
+        binary = get_ffmpeg_manager(hass).binary
+    except (ImportError, ValueError):  # the integration or its library is not there: try the default name
+        pass
+    return shutil.which(binary)
+
+
+def transcode_args(binary: str, avi: Path, out: Path) -> list[str]:
+    """The ffmpeg command line: Motion-JPEG AVI -> H.264 / MP4 that a browser can play.
+
+    Video is made even-sized and yuv420p (what players accept), the first audio track is mapped when there is
+    one (``?``), otherwise the MP4 has no audio. ``+faststart`` lets the player seek and start early.
+    """
+    return [
+        binary, "-nostdin", "-y", "-v", "error",
+        "-i", str(avi),
+        "-map", "0:v:0", "-map", "0:a:0?",
+        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-movflags", "+faststart",
+        "-f", "mp4", str(out),
+    ]  # fmt: skip
 
 
 class CacheFullError(Exception):
@@ -65,6 +102,21 @@ class RecordingCache:
         path = (folder / name).resolve()
         if path.parent != folder or Path(name).name != name:
             raise ValueError("invalid recording name")
+        return path
+
+    def mp4_path(self, entry_id: str, name: str) -> Path:
+        """The path of the transcoded MP4 of a recording (same validation as :meth:`path`)."""
+        return self.path(entry_id, name).with_suffix(".mp4")
+
+    def lookup_mp4(self, entry_id: str, name: str) -> Path | None:
+        """The cached MP4 of a recording when it exists and is not empty; marks it as just used."""
+        path = self.mp4_path(entry_id, name)
+        try:
+            if path.stat().st_size == 0:
+                return None
+            os.utime(path)  # least recently used bookkeeping
+        except FileNotFoundError:
+            return None
         return path
 
     def lookup(self, entry_id: str, name: str, size: int) -> Path | None:
@@ -156,6 +208,10 @@ class IWFCamRecordingStore:
         self.cache = RecordingCache(Path(hass.config.path(RECORDINGS_DIR)), quota_mb * 1024 * 1024)
         self._shared = _shared(hass)
         self._tasks: dict[str, asyncio.Task[Path]] = {}  # running downloads by name
+        self._transcodes: dict[str, asyncio.Task[Path | None]] = {}  # running transcodes by name
+        self._transcode_lock = asyncio.Lock()
+        self._transcode_failed: set[str] = set()  # recordings ffmpeg could not transcode (this run)
+        self._ffmpeg_missing_logged = False
 
     async def async_cleanup(self) -> None:
         """Remove partial downloads left behind by a crash or an earlier failure (once, at setup)."""
@@ -192,9 +248,94 @@ class IWFCamRecordingStore:
             task.add_done_callback(lambda _t, n=name: self._tasks.pop(n, None))
         return await asyncio.shield(task)
 
+    async def async_get_playable(self, name: str) -> tuple[Path, str]:
+        """The recording as something a player can show: ``(path, mime type)``.
+
+        The recordings are Motion-JPEG in AVI, which browsers and most players cannot play. The AVI is
+        transcoded once to H.264 / MP4 with ffmpeg (the binary of Home Assistant's ffmpeg integration) and
+        the MP4 is kept in the cache (it counts against the quota); later calls reuse it. Without ffmpeg,
+        or when the transcode fails, the AVI itself is returned (and the reason is logged): no crash.
+        """
+        if not valid_recording_name(name):
+            raise _error("sd_recording_unknown")
+        self.size_of(name)  # an unknown recording is an error before anything is fetched
+        try:
+            mp4 = await self.hass.async_add_executor_job(self.cache.lookup_mp4, self.entry_id, name)
+        except ValueError as err:
+            raise _error("sd_recording_unknown") from err
+        if mp4 is not None:
+            return mp4, PLAYBACK_MIME
+        avi = await self.async_get(name)
+        if name in self._transcode_failed:
+            return avi, RECORDING_MIME
+        task = self._transcodes.get(name)
+        if task is None:
+            task = self._transcodes[name] = self.hass.async_create_task(self._transcode(name, avi))
+            task.add_done_callback(lambda _t, n=name: self._transcodes.pop(n, None))
+        mp4 = await asyncio.shield(task)
+        return (mp4, PLAYBACK_MIME) if mp4 is not None else (avi, RECORDING_MIME)
+
+    async def _ffmpeg_binary(self) -> str | None:
+        """Path of the ffmpeg binary (the one configured for Home Assistant's ffmpeg integration), or None."""
+        return await self.hass.async_add_executor_job(find_ffmpeg, self.hass)
+
+    async def _transcode(self, name: str, avi: Path) -> Path | None:
+        """Transcode ``avi`` to the cached MP4; None (and a log line) when that is not possible."""
+        binary = await self._ffmpeg_binary()
+        if binary is None:
+            if not self._ffmpeg_missing_logged:
+                self._ffmpeg_missing_logged = True
+                _LOGGER.warning(
+                    "Playback needs ffmpeg; AVI/MJPEG is not playable in a browser. ffmpeg was not found, "
+                    "so the recordings are delivered as AVI"
+                )
+            return None
+        mp4 = self.cache.mp4_path(self.entry_id, name)
+        part = mp4.with_name(mp4.name + ".part")
+        size = avi.stat().st_size if avi.exists() else self.size_of(name)
+        try:
+            await self.hass.async_add_executor_job(self._reserve, part, size)  # the MP4 is of the AVI's order of size
+        except CacheFullError:
+            _LOGGER.warning("The recording cache is too small to hold the transcoded recording; delivering the AVI")
+            return None
+        try:
+            async with self._transcode_lock:  # one transcode at a time: it is CPU heavy
+                code, error = await self._run_ffmpeg(transcode_args(binary, avi, part))
+            if code == 0 and await self.hass.async_add_executor_job(self._commit_mp4, part, mp4):
+                return mp4
+            _LOGGER.warning("ffmpeg could not transcode the recording (exit %s): %s", code, error or "no output")
+        except OSError as err:  # for example the binary vanished
+            _LOGGER.warning("ffmpeg could not be run: %s", err)
+        finally:
+            self._shared.reserved.pop(part, None)
+            await self.hass.async_add_executor_job(partial(part.unlink, missing_ok=True))
+        self._transcode_failed.add(name)  # do not try again on every play: deliver the AVI
+        return None
+
+    async def _run_ffmpeg(self, args: list[str]) -> tuple[int, str]:
+        """Run ffmpeg; returns its exit code and the end of its error output."""
+        process = await asyncio.create_subprocess_exec(
+            *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE
+        )
+        try:
+            _, stderr = await asyncio.wait_for(process.communicate(), TRANSCODE_TIMEOUT)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            return -1, "timeout"
+        return process.returncode or 0, stderr.decode(errors="replace")[-500:].strip()
+
+    @staticmethod
+    def _commit_mp4(part: Path, mp4: Path) -> bool:
+        """Move the finished MP4 into place; False when ffmpeg left nothing usable."""
+        if not part.exists() or part.stat().st_size == 0:
+            return False
+        os.replace(part, mp4)
+        return True
+
     def cancel(self) -> None:
-        """Stop running downloads (the entry is unloaded)."""
-        for task in list(self._tasks.values()):
+        """Stop running downloads and transcodes (the entry is unloaded)."""
+        for task in [*self._tasks.values(), *self._transcodes.values()]:
             task.cancel()
 
     def _refuse_during_format(self) -> None:
