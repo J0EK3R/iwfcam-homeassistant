@@ -416,6 +416,25 @@ async def test_a_download_that_gets_no_data_leaves_no_empty_part_file(hass: Home
         assert not folder.exists() or list(folder.glob("*")) == []
 
 
+async def test_a_slow_recording_ends_with_an_error_and_the_next_click_joins_the_download(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import custom_components.iwfcam.media_source as media_mod
+
+    monkeypatch.setattr(media_mod, "RESOLVE_TIMEOUT", 0.2)
+    async with _camera(hass, sd_download_delay=0.02) as (fake, entry):
+        source = await async_get_media_source(hass)
+        item = _item(hass, f"{entry.entry_id}/{DAY}/{NAME}")
+        with pytest.raises(Unresolvable):  # an error message, not an endless spinner
+            await source.async_resolve_media(item)
+        store = entry.runtime_data.recording_store
+        assert NAME in store._tasks  # the download was not abandoned
+        monkeypatch.setattr(media_mod, "RESOLVE_TIMEOUT", 60.0)
+        play = await source.async_resolve_media(item)  # joins the running download
+        assert play.mime_type
+        assert len(fake.download_requests) == 51  # still one download
+
+
 async def test_the_top_level_has_no_identifier_since_ha_2026_12(hass: HomeAssistant) -> None:
     """Home Assistant 2026.12 opens the root with ``identifier=None`` (not ""): browsing and resolving must
     not crash on it."""

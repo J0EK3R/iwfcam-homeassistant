@@ -483,6 +483,9 @@
     "sd_download_busy": {
       "message": "Es wird gerade eine andere Aufnahme heruntergeladen. Warte, bis sie fertig ist, und versuche es dann erneut."
     },
+    "sd_playback_timeout": {
+      "message": "Die Aufnahme wird noch vorbereitet (Download von der Karte und Umwandlung). Versuche es in einigen Minuten erneut."
+    },
     "sd_recording_unknown": {
       "message": "Diese Aufnahme ist nicht auf der Karte (oder die Liste ist veraltet). Aktualisiere die Aufnahmen und versuche es erneut."
     },

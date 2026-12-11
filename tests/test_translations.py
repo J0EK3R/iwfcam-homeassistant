@@ -64,6 +64,7 @@ _SD_EXCEPTIONS = [
     "ir_times_equal",
     "sd_busy",
     "sd_download_busy",
+    "sd_playback_timeout",
     "sd_recording_unknown",
     "sd_download_no_data",
     "sd_download_incomplete",

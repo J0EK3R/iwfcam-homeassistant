@@ -483,6 +483,9 @@
     "sd_download_busy": {
       "message": "Another recording is being downloaded. Wait until it is done and try again."
     },
+    "sd_playback_timeout": {
+      "message": "The recording is still being prepared (download from the card and conversion). Try again in a few minutes."
+    },
     "sd_recording_unknown": {
       "message": "This recording is not on the card (or the list is out of date). Refresh the recordings and try again."
     },

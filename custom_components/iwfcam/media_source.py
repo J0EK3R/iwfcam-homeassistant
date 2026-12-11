@@ -12,6 +12,7 @@ There are no thumbnails: the camera tested does not implement the thumbnail requ
 
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 
 from homeassistant.components.media_player import BrowseError, MediaClass
@@ -29,6 +30,10 @@ from homeassistant.exceptions import HomeAssistantError
 from .const import DOMAIN, PLAYBACK_MIME, RECORDING_URL
 from .coordinator import IWFCamConfigEntry
 from .protocol import SdFile
+
+# How long a click on a recording waits for the download and transcode before it reports an error
+# instead of spinning forever. The work goes on in the background: a later click joins it.
+RESOLVE_TIMEOUT = 600.0
 
 
 async def async_get_media_source(hass: HomeAssistant) -> IWFCamMediaSource:
@@ -93,9 +98,14 @@ class IWFCamMediaSource(MediaSource):
         if entry is None:
             raise Unresolvable("Unknown camera")
         try:
-            path, mime = await entry.runtime_data.recording_store.async_get_playable(parts[2])
+            async with asyncio.timeout(RESOLVE_TIMEOUT):
+                path, mime = await entry.runtime_data.recording_store.async_get_playable(parts[2])
         except HomeAssistantError as err:
             raise Unresolvable(str(err)) from err
+        except TimeoutError as err:  # the download / transcode is still running: say so instead of an endless spinner
+            raise Unresolvable(
+                str(HomeAssistantError(translation_domain=DOMAIN, translation_key="sd_playback_timeout"))
+            ) from err
         # The MP4 (transcoded, plays in a browser) or, without ffmpeg, the AVI: the URL names the file served.
         return PlayMedia(RECORDING_URL.format(entry_id=entry.entry_id, name=path.name), mime)
 
