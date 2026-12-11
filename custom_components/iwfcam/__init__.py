@@ -149,7 +149,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                     "start": f.start_local,
                     "end": f.end_local,
                     "duration_s": f.duration_s,
-                    "size_bytes": f.size,
+                    "size_bytes": f.size_bytes,
                 }
                 for f in data.files
             ],

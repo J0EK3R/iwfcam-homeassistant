@@ -121,7 +121,7 @@ def test_file_list_sample() -> None:
     files, declared = parse_sd_files(FILE_LIST_PAYLOAD)
     assert declared == 6 and len(files) == 6
     first = files[0]
-    assert (first.name, first.dbpath, first.start, first.end, first.size) == (
+    assert (first.name, first.dbpath, first.start, first.end, first.size_kib) == (
         "2026-12-09_08-20-13.avi",
         "1:/recdata.db",
         1796804414,

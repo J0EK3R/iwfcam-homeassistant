@@ -268,7 +268,12 @@ class SdFile:
     dbpath: str
     start: int
     end: int
-    size: int  # bytes
+    size_kib: int  # the list's Size field: KiB (1024 bytes), not bytes
+
+    @property
+    def size_bytes(self) -> int:
+        """The size of the file in bytes (the list gives KiB; the exact length comes from the AVI header)."""
+        return self.size_kib * 1024
 
     @staticmethod
     def _naive(value: int) -> str:

@@ -114,7 +114,7 @@ async def test_list_multi_fragment_is_acked_and_deduped(make_cam) -> None:
     fake = await make_cam(sd_fragment=300, sd_dup=True)
     files = await _client(fake).async_list_sd_files()
     assert [f.name for f in files][:2] == ["2026-12-09_08-20-13.avi", "2026-12-09_08-23-14.avi"] and len(files) == 6
-    assert files[0].size == 45311 and files[0].duration_s == 180
+    assert files[0].size_kib == 45311 and files[0].size_bytes == 45311 * 1024 and files[0].duration_s == 180
     assert fake.acked_ids & fake.list_ids  # the client acknowledged the list frames
 
 

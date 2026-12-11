@@ -132,7 +132,7 @@ class IWFCamMediaSource(MediaSource):
         node.children = [
             _node(
                 f"{entry.entry_id}/{day}/{f.name}",
-                f"{f.start_local[11:]} ({f.duration_s} s, {_human_size(f.size)})",
+                f"{f.start_local[11:]} ({f.duration_s} s, {_human_size(f.size_bytes)})",
                 expand=False, play=True, media_class=MediaClass.VIDEO,
             )
             for f in sorted(days[day], key=lambda f: f.start, reverse=True)

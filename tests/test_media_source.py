@@ -80,7 +80,7 @@ async def test_browse_camera_day_recording(hass: HomeAssistant) -> None:
         assert len(day.children) == 6
         first = day.children[0]  # newest first
         assert first.identifier == f"{entry.entry_id}/{DAY}/{SAMPLE_FILES[-1][0]}"
-        assert first.title == "08:35:19 (180 s, 45 kB)"  # camera local time, as listed
+        assert first.title == "08:35:19 (180 s, 46.3 MB)"  # camera local time, as listed
         assert first.can_play and not first.can_expand and first.media_content_type == "video/mp4"
         assert first.thumbnail is None  # the camera does not implement thumbnails
         with pytest.raises(Exception, match="Unknown day"):
@@ -201,7 +201,7 @@ async def test_download_recording_service(hass: HomeAssistant) -> None:
             DOMAIN, "download_recording", {"config_entry_id": entry.entry_id, "name": NAME},
             blocking=True, return_response=True,
         )
-        assert response["cached"] is True and response["size_bytes"] == SIZE and response["name"] == NAME
+        assert response["cached"] is True and response["size_bytes"] == SIZE * 1024 and response["name"] == NAME
         assert response["url"] == f"/api/iwfcam/recording/{entry.entry_id}/{NAME}"
         assert Path(response["path"]).read_bytes() == fake_file(NAME, SIZE)
         with pytest.raises(HomeAssistantError):

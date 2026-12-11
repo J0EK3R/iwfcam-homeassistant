@@ -46,6 +46,7 @@ if TYPE_CHECKING:  # only for the annotation: coordinator.py imports this module
 
 _LOGGER = logging.getLogger(__name__)
 
+_FIRST_RESERVE = 16 * 1024  # reserved before the first chunk; the AVI header then announces the real length
 _FLUSH_BYTES = 256 * 1024  # downloaded data is written to disk in blocks of about this size
 
 
@@ -267,7 +268,7 @@ class IWFCamRecordingStore:
         data = self.recordings.data
         for f in data.files if data else ():
             if f.name == name:
-                return f.size
+                return f.size_bytes
         raise _error("sd_recording_unknown")
 
     async def async_get(self, name: str) -> Path:
@@ -278,7 +279,7 @@ class IWFCamRecordingStore:
         """
         if not valid_recording_name(name):
             raise _error("sd_recording_unknown")
-        size = self.size_of(name)
+        self.size_of(name)  # an unknown recording is an error before anything is fetched
         try:
             cached = await self.hass.async_add_executor_job(self.cache.lookup, self.entry_id, name)
         except ValueError as err:
@@ -287,10 +288,10 @@ class IWFCamRecordingStore:
             return cached
         task = self._tasks.get(name)  # exactly one download per recording: later callers join it
         if task is None:
-            task = self._start_download(name, size)
+            task = self._start_download(name)
         return await asyncio.shield(task)
 
-    def _start_download(self, name: str, size: int) -> asyncio.Task[Path]:
+    def _start_download(self, name: str) -> asyncio.Task[Path]:
         """Start the download of ``name``; at most ONE download runs at a time (all cameras).
 
         The camera answers one request at a time anyway, so further downloads would only queue up
@@ -301,7 +302,7 @@ class IWFCamRecordingStore:
         if self._shared.downloading - {key}:
             raise _error("sd_download_busy")
         self._shared.downloading.add(key)
-        task = self._tasks[name] = self.hass.async_create_task(self._download(name, size))
+        task = self._tasks[name] = self.hass.async_create_task(self._download(name))
 
         def done(_task: asyncio.Task[Path]) -> None:
             self._tasks.pop(name, None)
@@ -405,11 +406,11 @@ class IWFCamRecordingStore:
         if self.recordings.format_guard.lock.locked():
             raise _error("sd_busy")
 
-    async def _download(self, name: str, size: int) -> Path:
+    async def _download(self, name: str) -> Path:
         """Download into ``<name>.part``, verify the size received and the AVI header, rename atomically.
 
-        ``size`` is the Size of the recordings list: only a first estimate for the cache reservation (it is
-        far smaller than the file); the real length comes from the AVI header and grows the reservation.
+        A small first amount is reserved in the cache; the real length comes from the AVI header (the list gives
+        only an approximate size) and grows the reservation.
         """
         self._refuse_during_format()
         try:
@@ -421,7 +422,7 @@ class IWFCamRecordingStore:
         ok = False
         try:
             try:
-                await self.hass.async_add_executor_job(self._reserve, part, size)
+                await self.hass.async_add_executor_job(self._reserve, part, _FIRST_RESERVE)
             except CacheFullError as err:
                 raise _error("sd_cache_full") from err
             buffer = bytearray()  # the file is created with the first data, so a download that gets none leaves nothing

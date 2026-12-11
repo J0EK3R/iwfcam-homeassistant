@@ -56,7 +56,7 @@ class RecordingList:
     @property
     def total_size(self) -> int:
         """Sum of the file sizes in bytes."""
-        return sum(f.size for f in self.files)
+        return sum(f.size_bytes for f in self.files)
 
 
 def newest_first(files: list[SdFile]) -> tuple[SdFile, ...]:

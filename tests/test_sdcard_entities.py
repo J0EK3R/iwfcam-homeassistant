@@ -102,10 +102,10 @@ async def test_sd_entities_with_a_card(hass: HomeAssistant) -> None:
             "start": "2026-12-09T08:35:19",  # camera local wall clock, naive ISO, not converted
             "end": "2026-12-09T08:38:19",
             "duration_s": 180,
-            "size_bytes": 45220,
+            "size_bytes": 45220 * 1024,  # the list gives KiB
         }
         assert recordings.attributes["oldest_start"] == "2026-12-09T08:20:14"
-        assert recordings.attributes["total_size_bytes"] == sum(f[3] for f in SAMPLE_FILES)
+        assert recordings.attributes["total_size_bytes"] == sum(f[3] for f in SAMPLE_FILES) * 1024
         assert recordings.attributes["truncated"] is False
 
         assert not fake.forbidden
@@ -157,7 +157,7 @@ async def test_recordings_attribute_is_capped_and_the_service_returns_all(hass: 
         )
         assert response["count"] == 25 and len(response["recordings"]) == 25
         assert response["recordings"][-1]["start"] == "2026-12-09T07:06:40"
-        assert response["total_size_bytes"] == sum(f[3] for f in files)
+        assert response["total_size_bytes"] == sum(f[3] for f in files) * 1024
 
 
 async def test_refresh_button_rereads_the_list(hass: HomeAssistant) -> None:
