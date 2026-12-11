@@ -113,7 +113,6 @@ from .sdcard import (
     SdFile,
     SdMutation,
     SdNoCardError,
-    SdValueError,
     build_guarded,
     build_sd_download,
     ir_with_schedule,
@@ -125,6 +124,7 @@ from .sdcard import (
     parse_sd_config,
     parse_sd_files,
     reliable_ack_id,
+    riff_total,
     with_changes,
 )
 from .search import CameraInfo, CameraNotFoundError, async_search, resolve_host
@@ -205,8 +205,8 @@ FORMAT_POLL_TIMEOUT = 15.0  # how long the card is polled for "all space free" a
 FORMAT_POLL_INTERVAL = 0.5
 CHUNK_WAIT = 1.5  # how long one download chunk is awaited before its request is repeated
 CHUNK_RETRIES = 3  # repeats of one chunk request before the download fails
-DOWNLOAD_BASE = 60.0  # download time cap: this plus DOWNLOAD_PER_KB per kB of the file
-DOWNLOAD_PER_KB = 0.02
+DOWNLOAD_TIMEOUT = 1800.0  # time cap of a whole download (several MB in chunks of 896 bytes take a while)
+DOWNLOAD_MAX_BYTES = 200 * 1024 * 1024  # hard cap of the file size: a camera that never ends is stopped
 
 
 class SettingNotAcknowledged(ConnectionError):
@@ -219,6 +219,10 @@ class SdListError(ConnectionError):
 
 class SdDownloadNoData(ConnectionError):
     """The camera never delivered the first chunk of a recording."""
+
+
+class SdDownloadTooLarge(ConnectionError):
+    """The recording did not end within the size cap."""
 
 
 class SdDownloadStalled(ConnectionError):
@@ -1165,60 +1169,80 @@ class IWFCamClient:
     async def async_download_sd_file(
         self,
         name: str,
-        size: int,
         write: Callable[[bytes], Awaitable[None]],
         progress: Callable[[int, int], None] | None = None,
         *,
         before_start: Callable[[], None] | None = None,
-    ) -> None:
-        """Read the recording ``name`` (``size`` bytes, from the list) chunk by chunk.
+        on_total: Callable[[int], Awaitable[None]] | None = None,
+        max_bytes: int | None = None,
+        timeout: float | None = None,
+    ) -> int:
+        """Read the recording ``name`` chunk by chunk and return the number of bytes written.
 
         The request is class 0x0f / sub 6 ``{name, offset}``; the camera answers with ONE chunk
         (class 0x0f / sub 7, ``{name, offset, len, data}``) per request, so the next offset
-        (``offset += len``) is requested until ``size`` is reached. The size field inside the AVI is a
-        placeholder and is not used. ``write`` receives the data in order. A chunk that does not
-        arrive is asked for again (:data:`CHUNK_RETRIES` times); :class:`SdDownloadNoData` when the
-        first chunk never comes, :class:`SdDownloadStalled` later or when the time cap ran out. Read-only
-        towards the card; one download at a time. ``before_start`` is called inside the transfer
-        lock, before a session is opened (it may raise to refuse the download, e.g. during a format).
+        (``offset += len``) is requested. The ``Size`` of the recordings list is NOT the file length (it is
+        far too small and the camera keeps delivering beyond it): the length is the RIFF size in the AVI
+        header of the first chunk (+ 8). If that is not usable (no RIFF, 0, larger than ``max_bytes``, a clip
+        still being recorded) the end is the first chunk of length 0 (EOF). ``max_bytes`` is a hard cap
+        (:class:`SdDownloadTooLarge`), ``timeout`` caps the whole transfer. ``on_total`` is awaited once with
+        the announced length (it may raise to refuse the download, e.g. when it does not fit the cache);
+        ``progress`` gets ``(done, total)``, total 0 while unknown. ``write`` receives the data in order.
+        A chunk that does not arrive is asked for again (:data:`CHUNK_RETRIES` times);
+        :class:`SdDownloadNoData` when the first chunk never comes, :class:`SdDownloadStalled` later or
+        when the time cap ran out. Read-only towards the card; one download at a time. ``before_start`` is
+        called inside the transfer lock, before a session is opened (it may raise to refuse the download,
+        e.g. during a format).
         """
-        if size <= 0:
-            raise SdValueError("the recording size is unknown")
         build_sd_download(0, name, 0)  # validates the name before a session is opened
-        deadline = time.monotonic() + DOWNLOAD_BASE + DOWNLOAD_PER_KB * (size / 1024)
+        max_bytes = max_bytes or DOWNLOAD_MAX_BYTES  # (the defaults are read now so that tests can change them)
+        deadline = time.monotonic() + (timeout or DOWNLOAD_TIMEOUT)
         async with self._transfer_lock:
             if before_start is not None:
                 before_start()
-            await self._download_locked(name, size, write, progress, deadline)
+            return await self._download_locked(name, write, progress, on_total, max_bytes, deadline)
 
     async def _download_locked(
         self,
         name: str,
-        size: int,
         write: Callable[[bytes], Awaitable[None]],
         progress: Callable[[int, int], None] | None,
+        on_total: Callable[[int], Awaitable[None]] | None,
+        max_bytes: int,
         deadline: float,
-    ) -> None:
+    ) -> int:
         """The chunk loop of :meth:`async_download_sd_file` (the transfer lock is held)."""
         async with self._sd_session() as (session, collected):
-            done = 0
+            done = total = 0
             first_demand = last_bump = session.last_demand
             try:
-                while done < size:
+                while total == 0 or done < total:
+                    if done >= max_bytes:
+                        raise SdDownloadTooLarge(f"the recording did not end within {max_bytes} bytes")
                     chunk = await self._fetch_chunk(session, collected, name, done, deadline)
                     if chunk is None:
                         if done == 0:
                             raise SdDownloadNoData("the camera does not deliver the recording")
-                        raise SdDownloadStalled(f"the download stalled at {done} of {size} bytes")
-                    data = chunk[: size - done]  # the last chunk may carry padding
-                    await write(data)
-                    done += len(data)
+                        raise SdDownloadStalled(f"the download stalled at {done} bytes")
+                    if not chunk:  # EOF: the file ends here
+                        if done == 0:
+                            raise SdDownloadNoData("the recording is empty")
+                        break
+                    if done == 0:
+                        total = riff_total(chunk, max_bytes)
+                        if total and on_total is not None:
+                            await on_total(total)
+                    if total:
+                        chunk = chunk[: total - done]  # do not write past the announced end
+                    await write(chunk)
+                    done += len(chunk)
                     session.last_demand = last_bump = time.monotonic()  # a long transfer keeps the session open
                     if progress is not None:
-                        progress(done, size)
+                        progress(done, total)
             finally:
                 if session.last_demand == last_bump:  # nobody else used the session: let it be released
                     session.last_demand = first_demand
+            return done
 
     async def _fetch_chunk(
         self, session: _Session, collected: list[ControlRecord], name: str, offset: int, deadline: float

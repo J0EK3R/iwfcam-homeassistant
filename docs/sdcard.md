@@ -70,8 +70,11 @@ was already empty this holds at once, so it shows the card state, not that data 
 Open **Media** in Home Assistant and choose **iWFCam**: camera, then day, then recording (newest first, times are the
 camera's local clock). Playing a recording downloads it from the card into a cache on the Home Assistant host
 (`<config>/iwfcam_recordings/<camera>/`) and plays it as MP4 (see "Playback" below) with `Range` support; the next play uses the cached files. The download is read-only towards the card: the camera sends one chunk of about 900 bytes per request, so the
-integration asks chunk by chunk until the size from the recordings list is reached (the size inside the AVI header is a
-placeholder and not used), checks size and AVI header and only then moves the file into place. A failed or interrupted
+integration asks chunk by chunk until the end of the file. The `Size` in the recordings list is NOT the length of the
+file (it is far smaller; a clip would stop after about a second). The real length comes from the header of the first
+chunk (RIFF size at offset 4, plus 8); if that value is implausible (0, huge, or a clip still being recorded) the
+integration reads until the camera answers a chunk with length 0 (end of file). A hard cap of 200 MB and a timeout of
+30 minutes stop a camera that never ends. It then checks the AVI header and only then moves the file into place. A failed or interrupted
 download leaves nothing behind; one download runs at a time, concurrent requests for the same file share it, and a
 format in progress refuses it (and a running download refuses a format).
 

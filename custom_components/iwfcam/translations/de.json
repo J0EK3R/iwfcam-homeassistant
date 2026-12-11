@@ -491,6 +491,9 @@
     },
     "sd_cache_full": {
       "message": "Die Aufnahme ist größer als der Aufnahme-Cache. Erhöhe die Cache-Größe in den Optionen."
+    },
+    "sd_download_too_large": {
+      "message": "Die Aufnahme endete nicht innerhalb der Größengrenze (200 MB). Es wurde nichts gespeichert."
     }
   },
   "issues": {

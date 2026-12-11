@@ -36,6 +36,7 @@ from .protocol import (
     LoginError,
     SdDownloadNoData,
     SdDownloadStalled,
+    SdDownloadTooLarge,
 )
 from .protocol.sdcard import valid_recording_name, verify_avi
 
@@ -119,11 +120,15 @@ class RecordingCache:
             return None
         return path
 
-    def lookup(self, entry_id: str, name: str, size: int) -> Path | None:
-        """The cached file when it is complete (right size); marks it as just used."""
+    def lookup(self, entry_id: str, name: str, size: int | None = None) -> Path | None:
+        """The cached file when it exists (and has the size ``size`` if given); marks it as just used.
+
+        A final file only ever appears by the atomic rename of a complete download, so a file that
+        exists is complete; the size of the recordings list is not the file length and is not used.
+        """
         path = self.path(entry_id, name)
         try:
-            if path.stat().st_size != size:
+            if (size is not None and path.stat().st_size != size) or path.stat().st_size == 0:
                 return None
             os.utime(path)  # least recently used bookkeeping
         except FileNotFoundError:
@@ -137,18 +142,21 @@ class RecordingCache:
         """Bytes used by all cached files and partial downloads."""
         return sum(p.stat().st_size for p in self._files())
 
-    def make_room(self, needed: int, reserved: Mapping[Path, int] = MappingProxyType({})) -> None:
+    def make_room(
+        self, needed: int, reserved: Mapping[Path, int] = MappingProxyType({}), protect: Path | None = None
+    ) -> None:
         """Delete least recently used files until ``needed`` more bytes fit into the quota.
 
         ``reserved`` maps the partial files of running downloads (of any camera) to the size they
         will reach: they count with that full size (not with what is written so far) and are never
         deleted. Other partial files (leftovers of failed attempts) go first. Raises
-        :class:`CacheFullError` when ``needed`` plus the reservations exceed the whole quota.
+        :class:`CacheFullError` when ``needed`` plus the reservations exceed the whole quota. ``protect`` is the
+        partial file the ``needed`` bytes are for (when its reservation grows): it is neither counted nor deleted.
         """
         held = sum(reserved.values())
         if needed + held > self.quota:
             raise CacheFullError
-        everything = [p for p in self._files() if p not in reserved]
+        everything = [p for p in self._files() if p not in reserved and p != protect]
         used = held + sum(p.stat().st_size for p in everything)
         deletable = sorted(
             everything,
@@ -237,7 +245,7 @@ class IWFCamRecordingStore:
             raise _error("sd_recording_unknown")
         size = self.size_of(name)
         try:
-            cached = await self.hass.async_add_executor_job(self.cache.lookup, self.entry_id, name, size)
+            cached = await self.hass.async_add_executor_job(self.cache.lookup, self.entry_id, name)
         except ValueError as err:
             raise _error("sd_recording_unknown") from err
         if cached is not None:
@@ -344,7 +352,11 @@ class IWFCamRecordingStore:
             raise _error("sd_busy")
 
     async def _download(self, name: str, size: int) -> Path:
-        """Download into ``<name>.part``, verify size and AVI header, rename atomically."""
+        """Download into ``<name>.part``, verify the size received and the AVI header, rename atomically.
+
+        ``size`` is the Size of the recordings list: only a first estimate for the cache reservation (it is
+        far smaller than the file); the real length comes from the AVI header and grows the reservation.
+        """
         self._refuse_during_format()
         try:
             final = self.cache.path(self.entry_id, name)
@@ -372,17 +384,26 @@ class IWFCamRecordingStore:
                 if len(buffer) >= _FLUSH_BYTES:
                     await flush()
 
-            await self.client.async_download_sd_file(
-                name, size, write, before_start=self._refuse_during_format
+            async def on_total(total: int) -> None:
+                """The AVI header announced the real length: reserve that much (or refuse when it does not fit)."""
+                try:
+                    await self.hass.async_add_executor_job(self._reserve, part, total)
+                except CacheFullError as err:
+                    raise _error("sd_cache_full") from err
+
+            written = await self.client.async_download_sd_file(
+                name, write, before_start=self._refuse_during_format, on_total=on_total
             )
             await flush()
             await self.hass.async_add_executor_job(handle.close)
-            await self.hass.async_add_executor_job(self._commit, part, final, size)
+            await self.hass.async_add_executor_job(self._commit, part, final, written)
             ok = True
         except SdDownloadNoData as err:
             raise _error("sd_download_no_data") from err
         except SdDownloadStalled as err:
             raise _error("sd_download_incomplete") from err
+        except SdDownloadTooLarge as err:
+            raise _error("sd_download_too_large") from err
         except ValueError as err:  # size or AVI header check failed
             raise _error("sd_download_invalid") from err
         except (CameraNotFoundError, LoginError, OSError, TimeoutError) as err:
@@ -396,7 +417,7 @@ class IWFCamRecordingStore:
             self._shared.reserved.pop(part, None)
             if not ok:
                 await self.hass.async_add_executor_job(self._discard, handle, part)
-        _LOGGER.debug("recording cached (%d bytes)", size)
+        _LOGGER.debug("recording cached")
         return final
 
     def _reserve(self, part: Path, size: int) -> None:
@@ -407,7 +428,8 @@ class IWFCamRecordingStore:
         """
         with self._shared.lock:
             part.parent.mkdir(parents=True, exist_ok=True)
-            self.cache.make_room(size, self._shared.reserved)
+            others = {p: n for p, n in self._shared.reserved.items() if p != part}  # a growing reservation
+            self.cache.make_room(size, others, protect=part)
             self._shared.reserved[part] = size
 
     @staticmethod

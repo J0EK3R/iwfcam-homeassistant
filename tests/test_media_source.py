@@ -141,12 +141,12 @@ async def test_lost_chunk_is_an_incomplete_download(hass: HomeAssistant) -> None
 
 async def test_wrong_file_is_refused(hass: HomeAssistant) -> None:
     files = [(NAME, 1796804414, 1796804594, 5000)]
-    async with _camera(hass, sd_files=files) as (fake, entry):
+    async with _camera(hass, sd_files=files, sd_download_eof=True) as (fake, entry):
         original = fake_file
         # The camera lists 5000 bytes but its content is no AVI (e.g. a damaged file).
         import tests.fakecam as fc
 
-        fc.fake_file = lambda name, size: bytes(size)
+        fc.fake_file = lambda name, size, riff=None: bytes(size)
         try:
             with pytest.raises(HomeAssistantError) as err:
                 await entry.runtime_data.recording_store.async_get(NAME)
@@ -497,3 +497,41 @@ async def test_the_command_line_helper(hass: HomeAssistant) -> None:
     args = transcode_args("ffmpeg", Path("/c/in.avi"), Path("/c/out.mp4.part"))
     assert args[:2] == ["ffmpeg", "-nostdin"] and args[-1] == "/c/out.mp4.part"
     assert args[args.index("-i") + 1] == "/c/in.avi" and args[args.index("-f") + 1] == "mp4"
+
+
+# --------------------------------------------- the list Size is not the length of the file
+
+
+async def test_download_runs_beyond_the_list_size(hass: HomeAssistant) -> None:
+    """Regression of the 1 second clips: the list Size is a fraction of the file; the length is the RIFF size."""
+    files = [(NAME, 1796804414, 1796804594, 4_321)]
+    async with _camera(hass, sd_files=files, sd_data_sizes={NAME: 200_000}) as (fake, entry):
+        path = await entry.runtime_data.recording_store.async_get(NAME)
+        assert path.read_bytes() == fake_file(NAME, 200_000)
+        assert len(fake.download_requests) == 224  # 200000 / 896 rounded up
+        assert entry.runtime_data.recording_store._shared.reserved == {}
+
+
+async def test_the_real_length_must_fit_the_cache(hass: HomeAssistant) -> None:
+    files = [(NAME, 1796804414, 1796804594, 4_321)]
+    async with _camera(hass, sd_files=files, sd_data_sizes={NAME: 200_000}) as (_fake, entry):
+        store = entry.runtime_data.recording_store
+        store.cache.quota = 100_000  # the list Size would fit, the real file does not
+        with pytest.raises(HomeAssistantError) as err:
+            await store.async_get(NAME)
+        assert err.value.translation_key == "sd_cache_full"
+        assert not list((Path(hass.config.path(RECORDINGS_DIR)) / entry.entry_id).glob("*"))
+        assert store._shared.reserved == {}
+
+
+async def test_an_endless_camera_is_stopped_and_leaves_nothing(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(client_mod, "DOWNLOAD_MAX_BYTES", 30_000)
+    files = [(NAME, 1796804414, 1796804594, 4_321)]
+    cfg = {"sd_files": files, "sd_data_sizes": {NAME: 5_000}, "sd_download_riff": 0, "sd_download_endless": True}
+    async with _camera(hass, **cfg) as (_fake, entry):
+        with pytest.raises(HomeAssistantError) as err:
+            await entry.runtime_data.recording_store.async_get(NAME)
+        assert err.value.translation_key == "sd_download_too_large"
+        assert not list((Path(hass.config.path(RECORDINGS_DIR)) / entry.entry_id).glob("*"))

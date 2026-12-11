@@ -68,6 +68,7 @@ _SD_EXCEPTIONS = [
     "sd_download_incomplete",
     "sd_download_invalid",
     "sd_cache_full",
+    "sd_download_too_large",
 ]
 
 

@@ -491,6 +491,9 @@
     },
     "sd_cache_full": {
       "message": "The recording is larger than the recording cache. Raise the cache size in the options."
+    },
+    "sd_download_too_large": {
+      "message": "The recording did not end within the size limit (200 MB). Nothing was saved."
     }
   },
   "issues": {

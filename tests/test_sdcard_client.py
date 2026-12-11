@@ -11,6 +11,7 @@ from custom_components.iwfcam.protocol import (
     IWFCamClient,
     SdDownloadNoData,
     SdDownloadStalled,
+    SdDownloadTooLarge,
     SdFormatNotVerified,
     SdListError,
     SdMutation,
@@ -25,6 +26,7 @@ from custom_components.iwfcam.protocol.sdcard import (
     encode_rec_window,
     parse_sd_chunk,
     rec_schedule_all_days,
+    riff_total,
     verify_avi,
 )
 
@@ -311,7 +313,7 @@ async def test_incomplete_datagram_is_an_error_not_a_short_list(make_cam) -> Non
 # ------------------------------------------------------------------------ download
 
 
-async def _download(client, name: str, size: int, **kw) -> tuple[bytes, list[tuple[int, int]]]:
+async def _download(client, name: str, **kw) -> tuple[bytes, list[tuple[int, int]]]:
     """Run a download into memory; returns the bytes and the progress calls."""
     out = bytearray()
     calls: list[tuple[int, int]] = []
@@ -319,7 +321,8 @@ async def _download(client, name: str, size: int, **kw) -> tuple[bytes, list[tup
     async def write(data: bytes) -> None:
         out.extend(data)
 
-    await client.async_download_sd_file(name, size, write, lambda done, total: calls.append((done, total)), **kw)
+    written = await client.async_download_sd_file(name, write, lambda done, total: calls.append((done, total)), **kw)
+    assert written == len(out)
     return bytes(out), calls
 
 
@@ -327,44 +330,76 @@ async def test_download_whole_file_in_chunks_with_a_partial_last_chunk(make_cam)
     fake = await make_cam()
     name, _start, _end, size = SAMPLE_FILES[0]  # 45311 bytes: 50 x 896 + 511
     client = _client(fake)
-    data, calls = await _download(client, name, size)
+    data, calls = await _download(client, name)
     assert data == fake_file(name, size) and data[8:12] == b"AVI "
-    assert len(calls) == 51 and calls[-1] == (size, size)
+    assert len(calls) == 51 and calls[-1] == (size, size)  # the total comes from the RIFF size
     assert [o for _n, o in fake.download_requests][:3] == [0, 896, 1792]  # offset += len
     assert not client.connected and not client.transfer_active  # the session was released
+
+
+async def test_download_runs_to_the_riff_size_not_the_list_size(make_cam) -> None:
+    """Regression of the 1 second clips: the list Size is far smaller than the file."""
+    name, start, end, listed = SAMPLE_FILES[0]
+    real = 250_000
+    fake = await make_cam(sd_files=[(name, start, end, listed // 10)], sd_data_sizes={name: real})
+    totals: list[int] = []
+    data, calls = await _download(_client(fake), name, on_total=_record(totals))
+    assert data == fake_file(name, real) and calls[-1] == (real, real) and totals == [real]
+
+
+def _record(totals: list[int]):
+    async def on_total(total: int) -> None:
+        totals.append(total)
+
+    return on_total
+
+
+@pytest.mark.parametrize("riff", [0, 150_000, 0xFFF00000])
+async def test_download_ends_at_eof_when_the_header_cannot_be_trusted(make_cam, riff: int) -> None:
+    name, start, end, _ = SAMPLE_FILES[0]
+    fake = await make_cam(sd_files=[(name, start, end, 100)], sd_data_sizes={name: 30_000},
+                          sd_download_riff=riff, sd_download_eof=True)
+    totals: list[int] = []
+    data, calls = await _download(_client(fake), name, on_total=_record(totals))
+    assert data == fake_file(name, 30_000, riff) and not (riff == 0 and totals)  # no usable total for 0
+    assert calls[-1][0] == 30_000
+
+
+async def test_download_stops_at_the_cap(make_cam) -> None:
+    name, start, end, _ = SAMPLE_FILES[0]
+    fake = await make_cam(sd_files=[(name, start, end, 100)], sd_data_sizes={name: 5_000},
+                          sd_download_riff=0, sd_download_endless=True)
+    with pytest.raises(SdDownloadTooLarge):
+        await _download(_client(fake), name, max_bytes=20_000)
 
 
 async def test_download_asks_again_for_a_lost_reply(make_cam) -> None:
     fake = await make_cam(sd_download_drop_first=True)
     name, _s, _e, size = SAMPLE_FILES[1]
-    data, _calls = await _download(_client(fake), name, size)
+    data, _calls = await _download(_client(fake), name)
     assert data == fake_file(name, size)
     assert len(fake.download_requests) >= 2 * 51  # every chunk was requested twice
 
 
 async def test_download_fails_when_a_chunk_never_arrives(make_cam) -> None:
     fake = await make_cam(sd_download_lose=896 * 3)
-    name, _s, _e, size = SAMPLE_FILES[0]
+    name = SAMPLE_FILES[0][0]
     with pytest.raises(SdDownloadStalled):
-        await _download(_client(fake), name, size)
+        await _download(_client(fake), name)
 
 
 async def test_download_fails_when_the_camera_delivers_nothing(make_cam) -> None:
     fake = await make_cam(sd_download_no_data=True)
-    name, _s, _e, size = SAMPLE_FILES[0]
     client = _client(fake)
     with pytest.raises(SdDownloadNoData):
-        await _download(client, name, size)
+        await _download(client, SAMPLE_FILES[0][0])
     assert not client.connected  # no session is left behind
 
 
-async def test_download_refuses_bad_names_and_sizes(make_cam) -> None:
+async def test_download_refuses_bad_names(make_cam) -> None:
     fake = await make_cam()
-    client = _client(fake)
     with pytest.raises(SdValueError):
-        await _download(client, "../x.avi", 100)
-    with pytest.raises(SdValueError):
-        await _download(client, SAMPLE_FILES[0][0], 0)
+        await _download(_client(fake), "../x.avi")
     assert fake.download_requests == [] and fake.logins == 0
 
 
@@ -377,6 +412,10 @@ def test_chunk_and_request_encoding() -> None:
     assert parse_sd_chunk(chunk, "b.avi") is None  # another recording
     assert parse_sd_chunk(chunk[:0x6B], "a.avi") is None  # shorter than the header
     assert parse_sd_chunk(chunk[:0x6C] + b"", "a.avi") is None  # len says 3, no data
+    eof = b"a.avi".ljust(0x64, b"\0") + (900).to_bytes(4, "little") + (0).to_bytes(4, "little")
+    assert parse_sd_chunk(eof, "a.avi") == (900, b"")  # length 0 is the end of the file
+    assert riff_total(fake_file("a.avi", 100), 1000) == 100 and riff_total(fake_file("a.avi", 100), 50) == 0
+    assert riff_total(fake_file("a.avi", 100, riff=0), 1000) == 0 and riff_total(b"RIFF", 1000) == 0
     assert verify_avi(fake_file("a.avi", 100)) and not verify_avi(b"RIFF....WAVE")
 
 

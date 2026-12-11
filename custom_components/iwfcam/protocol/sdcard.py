@@ -649,13 +649,26 @@ def build_sd_download(session: int, name: str, offset: int) -> bytes:
 
 def parse_sd_chunk(payload: bytes, name: str) -> tuple[int, bytes] | None:
     """Decode a 0x0f/7 payload ``name[0x64], u32 offset, u32 len, data[len]``; None when it is
-    malformed or belongs to another recording."""
+    malformed or belongs to another recording. Empty data (len 0) is the end of the file."""
     if len(payload) < _CHUNK_HEADER_LEN or _c_string(payload[:_NAME_FIELD_LEN]) != name:
         return None
     offset, length = struct.unpack_from("<II", payload, _NAME_FIELD_LEN)
-    if length == 0 or length > len(payload) - _CHUNK_HEADER_LEN:
+    if length > len(payload) - _CHUNK_HEADER_LEN:  # length 0 is the end of the file
         return None
     return offset, bytes(payload[_CHUNK_HEADER_LEN : _CHUNK_HEADER_LEN + length])
+
+
+def riff_total(first: bytes, max_bytes: int) -> int:
+    """The length of the file announced by the AVI header at the start of its first chunk.
+
+    The ``Size`` of the recordings list is NOT the file length (it is far too small); the real one is the
+    RIFF size (u32 at file offset 4) plus 8. Returns 0 when the header is not usable: no ``RIFF`` / ``AVI ``,
+    a size of 0, or one larger than ``max_bytes`` (for example while the clip is still being recorded).
+    """
+    if len(first) < 12 or first[:4] != b"RIFF" or first[8:12] != b"AVI ":
+        return 0
+    total = struct.unpack_from("<I", first, 4)[0] + 8
+    return total if 12 <= total <= max_bytes else 0
 
 
 def verify_avi(head: bytes) -> bool:

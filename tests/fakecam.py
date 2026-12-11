@@ -125,12 +125,12 @@ SAMPLE_FILES = [
 ]
 
 
-def fake_file(name: str, size: int) -> bytes:
-    """Deterministic content of a fake recording: an AVI header with a placeholder RIFF size, then a pattern."""
+def fake_file(name: str, size: int, riff: int | None = None) -> bytes:
+    """Deterministic fake recording: an AVI header with the RIFF size (size - 8 unless given), then a pattern."""
     data = bytearray((i * 7 + len(name)) & 0xFF for i in range(size))
     if size >= 12:
         data[:4] = b"RIFF"
-        data[4:8] = struct.pack("<I", 51 << 20)  # oversized placeholder, as on the real camera
+        data[4:8] = struct.pack("<I", size - 8 if riff is None else riff)
         data[8:12] = b"AVI "
     return bytes(data)
 
@@ -272,6 +272,10 @@ class FakeCamConfig:
     sd_dup: bool = False  # send every list frame twice with the same packet id
     sd_drop_first: bool = False  # lose the last fragment of the first list transmission
     sd_format_delay: float = 0.0  # seconds until a format wipes the card
+    sd_data_sizes: dict[str, int] = field(default_factory=dict)  # real length by name (the list Size is smaller)
+    sd_download_riff: int | None = None  # the RIFF size field of the fake files (default: length - 8)
+    sd_download_eof: bool = False  # answer a request at / beyond the end with a chunk of length 0
+    sd_download_endless: bool = False  # never end: answer beyond the end with 896 zero bytes
     sd_download_no_data: bool = False  # never answer a download request
     sd_download_lose: int | None = None  # never answer the request at this offset
     sd_download_drop_first: bool = False  # lose the first reply of every chunk
@@ -674,12 +678,20 @@ class FakeCam:
         if cfg.sd_download_drop_first and (name, offset) not in self._dropped:
             self._dropped.add((name, offset))
             return
-        size = next((f[3] for f in self.sd_files if f[0] == name), 0)
-        if offset >= size:
+        listed = next((f[3] for f in self.sd_files if f[0] == name), 0)
+        size = self.cfg.sd_data_sizes.get(name, listed) if listed else 0
+        if size == 0:
             return
-        length = min(896, size - offset)
-        chunk = payload[:0x64] + struct.pack("<II", offset, length) + fake_file(name, size)[offset : offset + length]
-        self._send_control(proto, 0x0F, 7, chunk)
+        if offset >= size:
+            if cfg.sd_download_endless:
+                data = bytes(896)
+            elif cfg.sd_download_eof:
+                data = b""
+            else:
+                return
+        else:
+            data = fake_file(name, size, cfg.sd_download_riff)[offset : offset + 896]
+        self._send_control(proto, 0x0F, 7, payload[:0x64] + struct.pack("<II", offset, len(data)) + data)
 
     async def _wipe(self) -> None:
         """Wipe the card after the configured delay (free = size, no recordings)."""
