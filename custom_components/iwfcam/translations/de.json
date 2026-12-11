@@ -205,6 +205,9 @@
           "streaming": "Streamt"
         }
       },
+      "ip_address": {
+        "name": "IP-Adresse"
+      },
       "session_port": {
         "name": "Sitzungsport"
       },

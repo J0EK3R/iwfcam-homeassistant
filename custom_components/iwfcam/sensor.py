@@ -224,6 +224,7 @@ async def async_setup_entry(
     """Add the diagnostic sensors and the status sensors."""
     coordinator = entry.runtime_data.coordinator
     async_add_entities(IWFCamSensor(coordinator, desc) for desc in SENSORS)
+    async_add_entities([IWFCamIpAddressSensor(coordinator)])
     status_coordinator = entry.runtime_data.status_coordinator
     async_add_entities(IWFCamStatusSensor(status_coordinator, desc) for desc in STATUS_SENSORS)
     async_add_entities([IWFCamRecordingsSensor(entry.runtime_data.recordings)])
@@ -244,6 +245,29 @@ class IWFCamSensor(IWFCamEntity, SensorEntity):
     @property
     def native_value(self) -> str | int | None:
         return self.entity_description.value_fn(self.client, self.coordinator)
+
+
+class IWFCamIpAddressSensor(IWFCamEntity, SensorEntity):
+    """The current (last known) IPv4 address of the camera.
+
+    The address comes from the last search, so it stays visible while the camera is
+    offline; the sensor is unavailable only as long as no address is known at all.
+    """
+
+    _attr_translation_key = "ip_address"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: IWFCamCoordinator) -> None:
+        super().__init__(coordinator, "ip_address")
+
+    @property
+    def available(self) -> bool:
+        """Available as soon as an address is known (also while the camera is unreachable)."""
+        return self.client.address is not None
+
+    @property
+    def native_value(self) -> str | None:
+        return self.client.address
 
 
 class IWFCamStatusSensor(IWFCamStatusEntity, SensorEntity):

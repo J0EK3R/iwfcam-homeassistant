@@ -205,6 +205,9 @@
           "streaming": "Streaming"
         }
       },
+      "ip_address": {
+        "name": "IP address"
+      },
       "session_port": {
         "name": "Session port"
       },

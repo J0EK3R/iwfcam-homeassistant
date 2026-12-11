@@ -21,6 +21,7 @@ password, sleep mode, ...) are not decoded yet; the integration contains the too
 | External go2rtc stream (option) | Optional access-controlled RTSP stream per camera for a go2rtc outside Home Assistant or Frigate: own port, allowed addresses, Digest / Basic login, secret path; the integration stays the only client of the camera (see [docs/streaming.md](docs/streaming.md)). Off by default. |
 | Connectivity (binary sensor) | On while the camera answers the LAN search (polled every 30 s). |
 | Session (sensor) | `idle`, `connected` or `streaming`. Session port and frame counter are available as disabled diagnostic sensors. |
+| IP address (sensor) | Diagnostic sensor on the camera device: the camera's current or last known IPv4 address (unavailable until the first search found it). |
 | Battery (sensor) | Battery level in percent. |
 | Charging (binary sensor) | Charging / external power. Confirmed by unplugging USB power on two cameras. The flag can lag by about 30 s, and the battery percentage is coarse: it still showed 100 % at about 4.14 V. |
 | Battery voltage (sensor) | In mV; diagnostic, disabled by default. |

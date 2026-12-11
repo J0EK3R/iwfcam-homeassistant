@@ -12,7 +12,7 @@ import pytest
 from homeassistant import config_entries
 from homeassistant.components.camera import async_get_image
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_HOST, CONF_PASSWORD
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -96,6 +96,12 @@ async def test_setup_with_fake_camera(hass: HomeAssistant) -> None:
 
         assert hass.states.get("binary_sensor.iwfcam_bh1_fake_0001_connectivity").state == "on"
         assert hass.states.get("sensor.iwfcam_bh1_fake_0001_session").state == "idle"
+
+        # The IP address sensor is a diagnostic value of the camera device and shows the address of the last search.
+        ip_state = hass.states.get("sensor.iwfcam_bh1_fake_0001_ip_address")
+        assert ip_state is not None and ip_state.state == entry.runtime_data.client.address
+        ip_entry = er.async_get(hass).async_get("sensor.iwfcam_bh1_fake_0001_ip_address")
+        assert ip_entry is not None and ip_entry.entity_category is EntityCategory.DIAGNOSTIC
 
         image = await async_get_image(hass, "camera.iwfcam_bh1_fake_0001")
         assert image.content == FAKE_JPEG
