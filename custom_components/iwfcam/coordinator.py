@@ -26,6 +26,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
@@ -218,6 +219,51 @@ def device_connections(entry: ConfigEntry) -> set[tuple[str, str]]:
     return {(dr.CONNECTION_NETWORK_MAC, dr.format_mac(mac))} if mac else set()
 
 
+def _device_by_identifiers(dev_reg: dr.DeviceRegistry, identifiers: set[tuple[str, str]]) -> dr.DeviceEntry | None:
+    """The device with one of the identifiers, on every Home Assistant version.
+
+    Newer versions (2026.x) deprecate ``async_get_device(identifiers=...)`` for a lookup by one
+    identifier; it is used when the registry has it, else the classic call.
+    """
+    by_identifier = getattr(dev_reg, "async_get_device_by_identifier", None)
+    if by_identifier is not None:
+        try:
+            for identifier in identifiers:
+                if (found := by_identifier(identifier)) is not None:
+                    return found
+            return None
+        except TypeError:  # another signature than assumed: use the classic lookup
+            pass
+    return dev_reg.async_get_device(identifiers=identifiers)
+
+
+def _device_by_connections(dev_reg: dr.DeviceRegistry, connections: set[tuple[str, str]]) -> dr.DeviceEntry | None:
+    """The device with one of the connections, on every Home Assistant version (see above)."""
+    by_connection = getattr(dev_reg, "async_get_device_by_connection", None)
+    if by_connection is not None:
+        try:
+            for connection in connections:
+                if (found := by_connection(connection)) is not None:
+                    return found
+            return None
+        except TypeError:
+            pass
+    return dev_reg.async_get_device(connections=connections)
+
+
+def async_remove_legacy_firmware_device(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Delete the "<camera> Firmware" sub-device of earlier versions once it holds no entity any more.
+
+    The firmware infos now sit on the camera device (no ``via_device``). Run after the platforms were
+    set up, so the entities have moved already (removing a device removes the entities left on it).
+    """
+    uid = entry.data.get(CONF_UID) or entry.entry_id
+    dev_reg = dr.async_get(hass)
+    legacy = _device_by_identifiers(dev_reg, {(DOMAIN, f"{uid}_firmware")})
+    if legacy is not None and not er.async_entries_for_device(er.async_get(hass), legacy.id):
+        dev_reg.async_remove_device(legacy.id)
+
+
 def async_register_device(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Create or update the camera device with MAC connection and firmware.
 
@@ -234,8 +280,8 @@ def async_register_device(hass: HomeAssistant, entry: ConfigEntry) -> None:
         # the first setup) would shadow the router's device: the registry
         # finds devices by identifier first. Remove it, so the camera joins
         # the router's device; its entities are linked again on creation.
-        own = dev_reg.async_get_device(identifiers=identifiers)
-        other = dev_reg.async_get_device(connections=connections)
+        own = _device_by_identifiers(dev_reg, identifiers)
+        other = _device_by_connections(dev_reg, connections)
         if own and other and own.id != other.id and own.config_entries == {entry.entry_id}:
             _LOGGER.debug("merging camera device into device %s (same MAC)", other.name)
             dev_reg.async_remove_device(own.id)

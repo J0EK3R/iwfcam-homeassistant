@@ -14,8 +14,8 @@ Assistant over the local network; Home Assistant itself fetches official images 
 
 ## Where things are (since 0.20.0)
 
-**Information** is shown by normal entities on the "Firmware" device (`<camera> Firmware`, linked under the camera
-device); **actions** (flash, download, local image) are in the options dialog: Settings -> Devices & services -> iWFCam ->
+**Information** is shown by normal entities on the camera device (since 0.21.0; earlier versions used a separate
+"Firmware" device, which is removed automatically); **actions** (flash, download, local image) are in the options dialog: Settings -> Devices & services -> iWFCam ->
 **Configure** (the gear) -> **Firmware**. There is no update entity and no flash button or arming switch any more.
 
 | Entity | What it shows |

@@ -59,6 +59,7 @@ from .coordinator import (
     IWFCamStatusCoordinator,
     async_query_device_info,
     async_register_device,
+    async_remove_legacy_firmware_device,
     sleep_issue_id,
 )
 from .firmware import IWFCamFirmwareCoordinator, remove_restore_image
@@ -308,6 +309,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
             server.unregister(entry.data[CONF_STREAM_TOKEN])
             await async_release_server(hass)
         raise
+    async_remove_legacy_firmware_device(hass, entry)  # the entities have moved to the camera device
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     if read_recordings:
         # In the background: a camera that never delivers the list must not delay the setup.

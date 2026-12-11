@@ -52,9 +52,8 @@ UID = "BH1-FAKE-0001"
 UPLOAD_ID = "0b6f2c3e-8c1d-4f57-9a55-2f1d0c7e9a11"  # the file selector only accepts UUIDs
 UNKNOWN_UPLOAD_ID = "1c6f2c3e-8c1d-4f57-9a55-2f1d0c7e9a22"
 PREFIX = "iwfcam_bh1_fake_0001"
-# Firmware entities live on the "<camera> Firmware" sub-device, so a fresh install
-# derives their entity ids from that device name (existing registry ids are kept).
-FW_PREFIX = f"{PREFIX}_firmware"
+# Since 0.21.0 the firmware infos live on the camera device itself (no sub-device, no via_device).
+FW_PREFIX = PREFIX
 CUSTOM = f"binary_sensor.{FW_PREFIX}_custom_firmware"
 
 
@@ -598,8 +597,8 @@ async def test_raw_command_service_refuses_the_flash_command(hass: HomeAssistant
         assert fake.ota_urls == []
 
 
-async def test_firmware_entities_live_on_linked_firmware_device(hass: HomeAssistant, tmp_path: Path) -> None:
-    """All firmware entities (infos only) sit on the "<uid>_firmware" sub-device, linked under the camera device."""
+async def test_firmware_entities_live_on_the_camera_device(hass: HomeAssistant, tmp_path: Path) -> None:
+    """The firmware infos sit on the camera device; there is no "Firmware" sub-device and no via_device."""
     from homeassistant.helpers import device_registry as dr
     from homeassistant.helpers import entity_registry as er
 
@@ -610,15 +609,50 @@ async def test_firmware_entities_live_on_linked_firmware_device(hass: HomeAssist
     async with firmware_setup(hass, tmp_path, Vendor(make_image())):
         dev_reg, ent_reg = dr.async_get(hass), er.async_get(hass)
         camera = dev_reg.async_get_device(identifiers={(DOMAIN, UID)})
-        fw_dev = dev_reg.async_get_device(identifiers={(DOMAIN, f"{UID}_firmware")})
-        assert camera is not None and fw_dev is not None and camera.id != fw_dev.id
-        assert fw_dev.via_device_id == camera.id  # linked under the camera device
-        assert fw_dev.name == f"iWFCam {UID} Firmware"
-        extras = [f"sensor.{FW_PREFIX}_saved_firmware_image"]
-        for entity_id in [CUSTOM, *sensors, *extras]:
-            assert ent_reg.async_get(entity_id).device_id == fw_dev.id, entity_id
-        # Everything that is not firmware stays on the camera device.
-        on_camera = [e for e in er.async_entries_for_device(ent_reg, camera.id)]
-        assert on_camera, "camera device lost its own entities"
-        assert not any("firmware" in e.entity_id for e in on_camera)
-        assert {e.entity_id for e in er.async_entries_for_device(ent_reg, fw_dev.id)} == {CUSTOM, *sensors, *extras}
+        assert camera is not None and dev_reg.async_get_device(identifiers={(DOMAIN, f"{UID}_firmware")}) is None
+        assert all(d.via_device_id is None for d in dev_reg.devices.values() if d.name and d.name.startswith("iWFCam"))
+        for entity_id in [CUSTOM, *sensors, f"sensor.{FW_PREFIX}_saved_firmware_image"]:
+            assert ent_reg.async_get(entity_id).device_id == camera.id, entity_id
+
+
+async def test_the_legacy_firmware_device_is_removed_once_empty(hass: HomeAssistant, tmp_path: Path) -> None:
+    """A "<camera> Firmware" device left by earlier versions disappears; its entities moved to the camera."""
+    from homeassistant.helpers import device_registry as dr
+
+    fake = FakeCam(FakeCamConfig())
+    await fake.start()
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=f"iWFCam {UID}",
+        unique_id=UID,
+        data={CONF_HOST: "127.0.0.1", CONF_PASSWORD: "secret", CONF_UID: UID},
+    )
+    entry.add_to_hass(hass)
+    dev_reg = dr.async_get(hass)
+    legacy = dev_reg.async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, f"{UID}_firmware")}, name="iWFCam old Firmware"
+    )
+    try:
+        async with vendor_server(Vendor(make_image())):
+            with (
+                patch(
+                    "custom_components.iwfcam.IWFCamClient",
+                    partial(IWFCamClient, search_port=fake.search_port, broadcast="127.0.0.1"),
+                ),
+                patch(
+                    "custom_components.iwfcam.coordinator.async_query_device_info",
+                    partial(async_query_device_info, port=fake.info_port),
+                ),
+                patch(
+                    "custom_components.iwfcam.async_query_device_info",
+                    partial(async_query_device_info, port=fake.info_port),
+                ),
+                patch("custom_components.iwfcam.firmware.UPDATE_URL", "http://127.0.0.1:1"),
+            ):
+                hass.config.config_dir = str(tmp_path)
+                assert await hass.config_entries.async_setup(entry.entry_id)
+                await hass.async_block_till_done()
+                assert dev_reg.async_get(legacy.id) is None
+                await hass.config_entries.async_unload(entry.entry_id)
+    finally:
+        await fake.stop()
