@@ -274,6 +274,7 @@ class FakeCamConfig:
     sd_download_no_data: bool = False  # never answer a download request
     sd_download_lose: int | None = None  # never answer the request at this offset
     sd_download_drop_first: bool = False  # lose the first reply of every chunk
+    sd_loss: float = 0.35  # with sd_lossy: the share of fragments lost per repetition
     sd_lossy: bool = False  # every repetition of a long list loses a third of the fragments
     sd_never_complete: bool = False  # lose the last fragment of every transmission: the list never completes
     sd_list_no_data: bool = False  # answer a list request only with the empty acknowledgement
@@ -694,7 +695,7 @@ class FakeCam:
             frames = [reliable_frame(pktid, datagram, i, frag) for i in range(-(-len(datagram) // frag))]
             lose = len(frames) > 1 and (self.cfg.sd_never_complete or (self.cfg.sd_drop_first and rnd == 0))
             if self.cfg.sd_lossy and len(frames) > 1:
-                frames = [f for f in frames if rng.random() >= 0.35]  # never complete: repetitions go on
+                frames = [f for f in frames if rng.random() >= self.cfg.sd_loss]  # never complete: repetitions go on
             elif lose:
                 frames = frames[:-1]  # a lost last fragment: the datagram stays incomplete
             else:

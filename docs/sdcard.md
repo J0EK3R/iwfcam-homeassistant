@@ -54,7 +54,8 @@ id and the fragment index in the pktid, its own length, the fragment count and t
 acknowledges every frame and collects the fragments of channel 1. The camera repeats the whole set (with a new message
 id) until it is acknowledged, and a few fragments are lost in every repetition (425 recordings are 46 fragments), so the
 fragments are merged by index across the repetitions of the same list; the list is taken when all fragments are there
-and add up to the total (the time budget is 30 s), so the `Recordings` count equals the announced count. If the datagram stays incomplete until the time limit, the read fails (the sensor becomes unavailable)
+and add up to the total. The read may take up to 120 s (a card with ~440 recordings needed about a minute) and gives
+up earlier when no new fragment arrives for 10 s; it runs in the background, so it does not delay the setup, so the `Recordings` count equals the announced count. If the datagram stays incomplete until the time limit, the read fails (the sensor becomes unavailable)
 instead of showing a short list.
 
 A list that only gets the camera's empty acknowledgement is an empty list when the card shows no used space. On a card

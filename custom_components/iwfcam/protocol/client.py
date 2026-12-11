@@ -192,7 +192,8 @@ _POLL_STEP = 0.02  # resolution of the wait loops
 PASSWORD_RESEND_GAP = 0.1  # the password change record is sent twice, this far apart
 
 # Timing of the SD card operations (seconds).
-LIST_WAIT = 30.0  # how long the recordings list is awaited (a long list needs several repetitions)
+LIST_WAIT = 120.0  # hard cap of a recordings list read (a card with ~440 recordings needs about a minute)
+LIST_STALL = 10.0  # the read gives up earlier when no new fragment arrived for this long
 LIST_RESEND = 3.0  # the request is repeated this rarely: the camera repeats its reply by itself
 LIST_POLL = 0.1  # how often the received packs of the list are looked at
 SD_READ_WAIT = 3.0  # how long an explicit read of the SD record is awaited
@@ -1093,10 +1094,11 @@ class IWFCamClient:
     async def async_list_sd_files(self, wait: float = LIST_WAIT) -> list[SdFile]:
         """Read the recordings list (class 0x0f / sub 2).
 
-        The request is repeated every 0.5 s until a complete reply arrived; the camera delivers it
-        in reliable frames that the session acknowledges and reassembles. A camera that only
-        answers with the empty acknowledgement has no recordings (an empty list) when the card shows no
-        used space; on a card with used space that is an error. Raises
+        ``wait`` is the hard cap of the whole read; it ends earlier when no new fragment arrived for
+        :data:`LIST_STALL` seconds. The request is repeated every few seconds until a complete reply
+        arrived; the camera delivers it in reliable frames that the session acknowledges and reassembles.
+        A camera that only answers with the empty acknowledgement has no recordings (an empty list) when
+        the card shows no used space; on a card with used space that is an error. Raises
         :class:`SdListError` when nothing usable arrived within ``wait`` seconds.
         """
         async with self._sd_session() as (session, collected):
@@ -1104,6 +1106,7 @@ class IWFCamClient:
             deadline = time.monotonic() + wait
             next_send = 0.0
             partial: tuple[int, int] | None = None  # (entries, announced) of the best datagram so far
+            last_stored, last_progress = session.reliable.stored, time.monotonic()
             while True:
                 if time.monotonic() >= next_send:
                     session.send(request)
@@ -1119,7 +1122,9 @@ class IWFCamClient:
                             return files
                         if partial is None or len(files) >= partial[0]:
                             partial = (len(files), declared)
-                if time.monotonic() >= deadline:
+                if session.reliable.stored != last_stored:  # new fragments keep arriving: keep waiting
+                    last_stored, last_progress = session.reliable.stored, time.monotonic()
+                if time.monotonic() >= deadline or time.monotonic() - last_progress > LIST_STALL:
                     break
             if partial is not None:
                 raise SdListError(f"recordings list incomplete: only {partial[0]} of {partial[1]} entries arrived")

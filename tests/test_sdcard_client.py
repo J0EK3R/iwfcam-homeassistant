@@ -411,3 +411,24 @@ async def test_large_list_over_lossy_repetitions(make_cam) -> None:
     fake = await make_cam(sd_files=_files(425), sd_lossy=True)
     files = await _client(fake).async_list_sd_files(wait=15)
     assert len(files) == 425 and files[0].name == _files(425)[0][0]
+
+
+async def test_list_keeps_waiting_while_fragments_arrive(make_cam, monkeypatch: pytest.MonkeyPatch) -> None:
+    """85% of the fragments are lost per repetition, so a list of 46 fragments needs many repetitions
+    (several seconds): as long as new fragments keep arriving the read does not give up, although the
+    stall limit is far shorter than the whole transfer."""
+    monkeypatch.setattr(client_mod, "LIST_STALL", 1.5)
+    fake = await make_cam(sd_files=_files(437), sd_lossy=True, sd_loss=0.85)
+    started = time.monotonic()
+    files = await _client(fake).async_list_sd_files(wait=40)
+    assert len(files) == 437
+    assert time.monotonic() - started > 2.0  # it did need several repetitions
+
+
+async def test_list_gives_up_when_nothing_arrives_anymore(make_cam, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(client_mod, "LIST_STALL", 0.5)
+    fake = await make_cam(sd_files=_files(21), sd_never_complete=True)
+    started = time.monotonic()
+    with pytest.raises(SdListError):
+        await _client(fake).async_list_sd_files(wait=60)
+    assert time.monotonic() - started < 8  # the stall limit ended it, not the cap

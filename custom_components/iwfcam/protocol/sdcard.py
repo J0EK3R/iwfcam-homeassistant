@@ -383,6 +383,7 @@ class ReliableControlReassembler:
 
     def __init__(self) -> None:
         self._pending: dict[tuple[int, int], _Pending] = {}
+        self.stored = 0  # fragments stored so far (new indices only): the progress of a transfer
 
     def add(self, raw: bytes, now: float) -> bytes | None:
         """Feed one frame (a complete type 3 record); return the datagram it completed, if any."""
@@ -411,7 +412,9 @@ class ReliableControlReassembler:
                 del self._pending[oldest]
             pending = self._pending[key] = _Pending(now)
         pending.updated = now
-        pending.frags.setdefault(index, bytes(raw[_RELIABLE_HEADER_LEN : _RELIABLE_HEADER_LEN + fraglen]))
+        if index not in pending.frags:
+            pending.frags[index] = bytes(raw[_RELIABLE_HEADER_LEN : _RELIABLE_HEADER_LEN + fraglen])
+            self.stored += 1
         if len(pending.frags) < count:
             return None
         del self._pending[key]
