@@ -85,7 +85,7 @@ class IWFCamMediaSource(MediaSource):
 
     async def async_resolve_media(self, item: MediaSourceItem) -> PlayMedia:
         """Download the recording into the cache and return the URL that serves it."""
-        parts = item.identifier.split("/")
+        parts = (item.identifier or "").split("/")  # None at the top level since HA 2026.12
         if len(parts) != 3:  # <entry id>/<day>/<name>
             raise Unresolvable("Not a recording")
         entry = next((e for e in self._entries() if e.entry_id == parts[0]), None)
@@ -99,7 +99,7 @@ class IWFCamMediaSource(MediaSource):
 
     async def async_browse_media(self, item: MediaSourceItem) -> BrowseMediaSource:
         """Root -> cameras, camera -> days, day -> recordings."""
-        parts = [p for p in item.identifier.split("/") if p]
+        parts = [p for p in (item.identifier or "").split("/") if p]  # None at the top level since HA 2026.12
         if not parts:
             root = _node("", "iWFCam", expand=True, play=False, media_class=MediaClass.DIRECTORY,
                          children_class=MediaClass.DIRECTORY)

@@ -349,3 +349,15 @@ async def test_stale_partial_files_are_removed_at_setup(hass: HomeAssistant) -> 
 
     async with _camera(hass, before=leave_partial):
         assert stale and not stale[0].exists()
+
+
+async def test_the_top_level_has_no_identifier_since_ha_2026_12(hass: HomeAssistant) -> None:
+    """Home Assistant 2026.12 opens the root with ``identifier=None`` (not ""): browsing and resolving must
+    not crash on it."""
+    async with _camera(hass) as (_fake, entry):
+        source = await async_get_media_source(hass)
+        root = await source.async_browse_media(MediaSourceItem(hass, DOMAIN, None, None))
+        assert [(c.identifier, c.title) for c in root.children] == [(entry.entry_id, entry.title)]
+        for identifier in (None, ""):
+            with pytest.raises(Unresolvable):
+                await source.async_resolve_media(MediaSourceItem(hass, DOMAIN, identifier, None))
