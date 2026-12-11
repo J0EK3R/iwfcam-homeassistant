@@ -480,6 +480,9 @@
     "sd_busy": {
       "message": "A format is running, the recording cannot be downloaded now."
     },
+    "sd_download_busy": {
+      "message": "Another recording is being downloaded. Wait until it is done and try again."
+    },
     "sd_recording_unknown": {
       "message": "This recording is not on the card (or the list is out of date). Refresh the recordings and try again."
     },

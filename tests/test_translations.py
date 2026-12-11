@@ -63,6 +63,7 @@ _SD_EXCEPTIONS = [
     "guarded_command",
     "ir_times_equal",
     "sd_busy",
+    "sd_download_busy",
     "sd_recording_unknown",
     "sd_download_no_data",
     "sd_download_incomplete",

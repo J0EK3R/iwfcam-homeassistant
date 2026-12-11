@@ -75,7 +75,8 @@ file (it is far smaller; a clip would stop after about a second). The real lengt
 chunk (RIFF size at offset 4, plus 8); if that value is implausible (0, huge, or a clip still being recorded) the
 integration reads until the camera answers a chunk with length 0 (end of file). A hard cap of 200 MB and a timeout of
 30 minutes stop a camera that never ends. It then checks the AVI header and only then moves the file into place. A failed or interrupted
-download leaves nothing behind; one download runs at a time, concurrent requests for the same file share it, and a
+download leaves nothing behind; one download runs at a time (a request for ANOTHER recording meanwhile is refused with a message and can be repeated when
+the first is done), concurrent requests for the same file join the running download, and a
 format in progress refuses it (and a running download refuses a format).
 
 **Link from a dashboard.** The device page has no link to the media browser (the camera has no web interface). To open the

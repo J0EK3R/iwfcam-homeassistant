@@ -224,6 +224,7 @@ class _SharedState:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.reserved: dict[Path, int] = {}  # partial file of a running download -> size it will reach
+        self.downloading: set[tuple[str, str]] = set()  # (camera entry id, name) of the one running download
 
 
 def _shared(hass: HomeAssistant) -> _SharedState:
@@ -284,11 +285,30 @@ class IWFCamRecordingStore:
             raise _error("sd_recording_unknown") from err
         if cached is not None:
             return cached
-        task = self._tasks.get(name)
+        task = self._tasks.get(name)  # exactly one download per recording: later callers join it
         if task is None:
-            task = self._tasks[name] = self.hass.async_create_task(self._download(name, size))
-            task.add_done_callback(lambda _t, n=name: self._tasks.pop(n, None))
+            task = self._start_download(name, size)
         return await asyncio.shield(task)
+
+    def _start_download(self, name: str, size: int) -> asyncio.Task[Path]:
+        """Start the download of ``name``; at most ONE download runs at a time (all cameras).
+
+        The camera answers one request at a time anyway, so further downloads would only queue up
+        behind the running one (each click on another recording used to add a 15 minute wait). They
+        are refused at once with ``sd_download_busy`` and can be tried again when it is done.
+        """
+        key = (self.entry_id, name)
+        if self._shared.downloading - {key}:
+            raise _error("sd_download_busy")
+        self._shared.downloading.add(key)
+        task = self._tasks[name] = self.hass.async_create_task(self._download(name, size))
+
+        def done(_task: asyncio.Task[Path]) -> None:
+            self._tasks.pop(name, None)
+            self._shared.downloading.discard(key)
+
+        task.add_done_callback(done)
+        return task
 
     async def async_get_playable(self, name: str) -> tuple[Path, str]:
         """The recording as something a player can show: ``(path, mime type)``.
@@ -404,11 +424,13 @@ class IWFCamRecordingStore:
                 await self.hass.async_add_executor_job(self._reserve, part, size)
             except CacheFullError as err:
                 raise _error("sd_cache_full") from err
-            handle = await self.hass.async_add_executor_job(part.open, "wb")
-            buffer = bytearray()
+            buffer = bytearray()  # the file is created with the first data, so a download that gets none leaves nothing
 
             async def flush() -> None:
+                nonlocal handle
                 if buffer:
+                    if handle is None:
+                        handle = await self.hass.async_add_executor_job(part.open, "wb")
                     data = bytes(buffer)
                     buffer.clear()
                     await self.hass.async_add_executor_job(handle.write, data)
@@ -429,6 +451,8 @@ class IWFCamRecordingStore:
                 name, write, before_start=self._refuse_during_format, on_total=on_total
             )
             await flush()
+            if handle is None:  # nothing was received (the client raises before, this is only a guard)
+                raise SdDownloadNoData("the recording is empty")
             await self.hass.async_add_executor_job(handle.close)
             await self.hass.async_add_executor_job(self._commit, part, final, written)
             ok = True

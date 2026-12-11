@@ -254,7 +254,7 @@ async def test_cache_size_option_sets_the_quota(hass: HomeAssistant) -> None:
 # ------------------------------------------------------------- review fixes (B1)
 
 
-async def test_parallel_downloads_never_exceed_the_quota(hass: HomeAssistant) -> None:
+async def test_parallel_requests_never_exceed_the_quota(hass: HomeAssistant) -> None:
     async with _camera(hass) as (_fake, entry):
         store = entry.runtime_data.recording_store
         store.cache.quota = 60_000  # room for one ~45 kB recording, not for two
@@ -262,7 +262,8 @@ async def test_parallel_downloads_never_exceed_the_quota(hass: HomeAssistant) ->
             store.async_get(SAMPLE_FILES[0][0]), store.async_get(SAMPLE_FILES[1][0]), return_exceptions=True
         )
         failures = [r for r in results if isinstance(r, HomeAssistantError)]
-        assert len(failures) == 1 and failures[0].translation_key == "sd_cache_full"
+        # One download at a time: the second request is refused at once, so the cache is never over the quota.
+        assert len(failures) == 1 and failures[0].translation_key == "sd_download_busy"
         assert store.cache.used() <= store.cache.quota
         assert store._shared.reserved == {}  # every reservation ended
 
@@ -378,6 +379,41 @@ async def test_a_truncated_avi_in_the_cache_is_fetched_again(hass: HomeAssistant
         assert path.read_bytes() == fake_file(NAME, SIZE)  # the whole recording, not the fragment
         assert fake.download_requests  # it really came from the camera
         assert not (folder / NAME.replace(".avi", ".mp4")).exists()  # the MP4 of the fragment is gone
+
+
+async def test_a_second_resolve_joins_the_running_download(hass: HomeAssistant) -> None:
+    async with _camera(hass, sd_download_delay=0.01) as (fake, entry):
+        store = entry.runtime_data.recording_store
+        paths = await asyncio.gather(store.async_get(NAME), store.async_get(NAME), store.async_get(NAME))
+        assert paths[0] == paths[1] == paths[2]
+        assert len(fake.download_requests) == 51  # one download, not three
+        assert store._shared.downloading == set() and not store._tasks
+
+
+async def test_only_one_recording_is_downloaded_at_a_time(hass: HomeAssistant) -> None:
+    async with _camera(hass, sd_download_delay=0.02) as (fake, entry):
+        store = entry.runtime_data.recording_store
+        other = SAMPLE_FILES[1][0]
+        first = asyncio.ensure_future(store.async_get(NAME))
+        await asyncio.sleep(0.1)  # the first download is under way
+        assert not first.done()
+        with pytest.raises(HomeAssistantError) as err:
+            await store.async_get(other)  # refused at once instead of queueing behind the first
+        assert err.value.translation_key == "sd_download_busy"
+        assert {n for n, _o in fake.download_requests} == {NAME}
+        await first
+        await store.async_get(other)  # fine once the first is done
+        # No empty partial file was left by the refused request.
+        assert not list((Path(hass.config.path(RECORDINGS_DIR)) / entry.entry_id).glob("*.part"))
+
+
+async def test_a_download_that_gets_no_data_leaves_no_empty_part_file(hass: HomeAssistant) -> None:
+    async with _camera(hass, sd_download_no_data=True) as (_fake, entry):
+        store = entry.runtime_data.recording_store
+        with pytest.raises(HomeAssistantError):
+            await store.async_get(NAME)
+        folder = Path(hass.config.path(RECORDINGS_DIR)) / entry.entry_id
+        assert not folder.exists() or list(folder.glob("*")) == []
 
 
 async def test_the_top_level_has_no_identifier_since_ha_2026_12(hass: HomeAssistant) -> None:

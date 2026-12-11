@@ -275,6 +275,7 @@ class FakeCamConfig:
     sd_data_sizes: dict[str, int] = field(default_factory=dict)  # real length by name (the list Size is smaller)
     sd_download_riff: int | None = None  # the RIFF size field of the fake files (default: length - 8)
     sd_download_eof: bool = False  # answer a request at / beyond the end with a chunk of length 0
+    sd_download_delay: float = 0.0  # seconds before each download chunk is answered
     sd_download_endless: bool = False  # never end: answer beyond the end with 896 zero bytes
     sd_download_no_data: bool = False  # never answer a download request
     sd_download_lose: int | None = None  # never answer the request at this offset
@@ -691,7 +692,11 @@ class FakeCam:
                 return
         else:
             data = fake_file(name, size, cfg.sd_download_riff)[offset : offset + 896]
-        self._send_control(proto, 0x0F, 7, payload[:0x64] + struct.pack("<II", offset, len(data)) + data)
+        reply = payload[:0x64] + struct.pack("<II", offset, len(data)) + data
+        if cfg.sd_download_delay:
+            asyncio.get_running_loop().call_later(cfg.sd_download_delay, self._send_control, proto, 0x0F, 7, reply)
+        else:
+            self._send_control(proto, 0x0F, 7, reply)
 
     async def _wipe(self) -> None:
         """Wipe the card after the configured delay (free = size, no recordings)."""

@@ -480,6 +480,9 @@
     "sd_busy": {
       "message": "Es läuft eine Formatierung, die Aufnahme kann jetzt nicht heruntergeladen werden."
     },
+    "sd_download_busy": {
+      "message": "Es wird gerade eine andere Aufnahme heruntergeladen. Warte, bis sie fertig ist, und versuche es dann erneut."
+    },
     "sd_recording_unknown": {
       "message": "Diese Aufnahme ist nicht auf der Karte (oder die Liste ist veraltet). Aktualisiere die Aufnahmen und versuche es erneut."
     },
