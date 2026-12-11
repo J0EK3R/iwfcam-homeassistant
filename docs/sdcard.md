@@ -86,7 +86,9 @@ recordings from a dashboard, add a Markdown card with:
 ```
 
 The cache size is the option **Recording cache size** (default 1024 MB, 100 to 20000): when it is full the least recently
-used recordings are deleted; a recording larger than the whole cache is refused. Removing the camera from Home Assistant
+used recordings are deleted; a recording larger than the whole cache is refused. A cached recording counts only when it is complete (file size = RIFF size in its header + 8). Incomplete files (from
+0.21.0 / 0.21.1, which stopped early) and the MP4s made from them are deleted at setup or when they are asked for, and the
+recording is fetched again. Removing the camera from Home Assistant
 deletes its cached recordings.
 
 **Playback (since 0.21.0).** The recordings are Motion-JPEG in an AVI container, which browsers and most players cannot

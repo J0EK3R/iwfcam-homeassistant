@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import struct
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,12 @@ def _put(cache: RecordingCache, entry: str, name: str, size: int, age: int) -> P
     return path
 
 
+def _avi(size: int, riff: int | None = None) -> bytes:
+    """A fake AVI of ``size`` bytes whose header announces ``riff`` (default: the size - 8, so it is whole)."""
+    riff = size - 8 if riff is None else riff
+    return (b"RIFF" + struct.pack("<I", riff) + b"AVI ").ljust(size, b"\x00")
+
+
 def test_oldest_used_files_are_evicted_first(tmp_path: Path) -> None:
     cache = RecordingCache(tmp_path, 1000)
     old = _put(cache, "e1", "2026-01-01_00-00-00.avi", 400, 100)
@@ -34,11 +41,43 @@ def test_lookup_marks_a_file_as_recently_used(tmp_path: Path) -> None:
     cache = RecordingCache(tmp_path, 1000)
     a = _put(cache, "e1", "a.avi", 400, 100)
     b = _put(cache, "e1", "b.avi", 400, 200)
-    assert cache.lookup("e1", "a.avi", 400) == a  # a is now the most recently used
+    a.write_bytes(_avi(400))
+    os.utime(a, (100, 100))
+    assert cache.lookup("e1", "a.avi") == a  # a is now the most recently used
     cache.make_room(300)
     assert a.exists() and not b.exists()
-    assert cache.lookup("e1", "a.avi", 399) is None  # a wrong size is not a hit
-    assert cache.lookup("e1", "missing.avi", 1) is None
+    assert cache.lookup("e1", "missing.avi") is None
+
+
+def test_a_truncated_avi_is_not_a_hit_and_is_deleted_with_its_mp4(tmp_path: Path) -> None:
+    cache = RecordingCache(tmp_path, 10_000)
+    avi = _put(cache, "e1", "a.avi", 100, 100)
+    avi.write_bytes(_avi(100, riff=992))  # the header announces 1000 bytes, only 100 arrived
+    mp4 = avi.with_suffix(".mp4")
+    mp4.write_bytes(bytes(50))
+    assert cache.lookup_mp4("e1", "a.avi") is None  # the MP4 of a broken AVI is not delivered either
+    assert not avi.exists() and not mp4.exists()
+
+
+def test_an_avi_without_a_usable_size_in_its_header_counts_as_whole(tmp_path: Path) -> None:
+    cache = RecordingCache(tmp_path, 10_000)
+    path = _put(cache, "e1", "a.avi", 100, 100)
+    path.write_bytes(_avi(100, riff=0))  # no length announced: nothing to compare with
+    assert cache.lookup("e1", "a.avi") == path
+    path.write_bytes(bytes(100))  # not an AVI at all
+    assert cache.lookup("e1", "a.avi") is None
+
+
+def test_remove_broken_deletes_fragments_and_their_mp4(tmp_path: Path) -> None:
+    cache = RecordingCache(tmp_path, 10_000)
+    whole = _put(cache, "e1", "a.avi", 100, 100)
+    whole.write_bytes(_avi(100))
+    cut = _put(cache, "e1", "b.avi", 100, 100)
+    cut.write_bytes(_avi(100, riff=992))
+    cut_mp4 = cut.with_suffix(".mp4")
+    cut_mp4.write_bytes(bytes(20))
+    cache.remove_broken("e1")
+    assert whole.exists() and not cut.exists() and not cut_mp4.exists()
 
 
 def test_partial_files_go_first_and_running_downloads_stay(tmp_path: Path) -> None:

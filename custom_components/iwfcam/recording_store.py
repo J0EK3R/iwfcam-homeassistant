@@ -38,7 +38,8 @@ from .protocol import (
     SdDownloadStalled,
     SdDownloadTooLarge,
 )
-from .protocol.sdcard import valid_recording_name, verify_avi
+from .protocol.client import DOWNLOAD_MAX_BYTES
+from .protocol.sdcard import riff_total, valid_recording_name, verify_avi
 
 if TYPE_CHECKING:  # only for the annotation: coordinator.py imports this module
     from .recordings import IWFCamRecordingsCoordinator
@@ -84,6 +85,25 @@ def transcode_args(binary: str, avi: Path, out: Path) -> list[str]:
     ]  # fmt: skip
 
 
+def avi_is_complete(path: Path) -> bool:
+    """True when the cached AVI is whole: its size is the RIFF size in its header plus 8.
+
+    Downloads of 0.21.0 / 0.21.1 stopped early and left short files. A file whose header does not
+    announce a plausible length (0 or huge, see :func:`riff_total`) cannot be judged and counts as
+    complete as long as it starts like an AVI; an empty or foreign file never does.
+    """
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(12)
+        size = path.stat().st_size
+    except OSError:
+        return False
+    if not verify_avi(head):
+        return False
+    total = riff_total(head, DOWNLOAD_MAX_BYTES)
+    return total == 0 or size == total
+
+
 class CacheFullError(Exception):
     """The recording is larger than the whole cache quota."""
 
@@ -115,25 +135,38 @@ class RecordingCache:
         try:
             if path.stat().st_size == 0:
                 return None
+            if self.path(entry_id, name).exists() and self.lookup(entry_id, name) is None:
+                return None  # the AVI was incomplete and is gone now: so is the MP4 made from it
             os.utime(path)  # least recently used bookkeeping
         except FileNotFoundError:
             return None
         return path
 
-    def lookup(self, entry_id: str, name: str, size: int | None = None) -> Path | None:
-        """The cached file when it exists (and has the size ``size`` if given); marks it as just used.
+    def lookup(self, entry_id: str, name: str) -> Path | None:
+        """The cached AVI when it exists and is complete; marks it as just used.
 
-        A final file only ever appears by the atomic rename of a complete download, so a file that
-        exists is complete; the size of the recordings list is not the file length and is not used.
+        An incomplete file (a leftover of the short downloads of 0.21.0 / 0.21.1) is deleted together
+        with the MP4 made from it, so that the recording is fetched again instead of delivered.
         """
         path = self.path(entry_id, name)
-        try:
-            if (size is not None and path.stat().st_size != size) or path.stat().st_size == 0:
-                return None
-            os.utime(path)  # least recently used bookkeeping
-        except FileNotFoundError:
+        if not path.exists():
             return None
+        if not avi_is_complete(path):
+            path.unlink(missing_ok=True)
+            self.mp4_path(entry_id, name).unlink(missing_ok=True)
+            return None
+        os.utime(path)  # least recently used bookkeeping
         return path
+
+    def remove_broken(self, entry_id: str) -> None:
+        """Delete the incomplete AVIs of one camera (and their MP4s) and every empty partial download."""
+        folder = self.root / entry_id
+        if not entry_id.isalnum() or not folder.is_dir():
+            return
+        for avi in folder.glob("*.avi"):
+            if not avi_is_complete(avi):
+                avi.unlink(missing_ok=True)
+                avi.with_suffix(".mp4").unlink(missing_ok=True)
 
     def _files(self) -> list[Path]:
         return [p for p in self.root.glob("*/*") if p.is_file()] if self.root.exists() else []
@@ -222,7 +255,8 @@ class IWFCamRecordingStore:
         self._ffmpeg_missing_logged = False
 
     async def async_cleanup(self) -> None:
-        """Remove partial downloads left behind by a crash or an earlier failure (once, at setup)."""
+        """Remove incomplete AVIs and partial downloads left behind by a crash or an earlier version (at setup)."""
+        await self.hass.async_add_executor_job(self.cache.remove_broken, self.entry_id)
         await self.hass.async_add_executor_job(
             self.cache.remove_stale_parts, self.entry_id, dict(self._shared.reserved)
         )

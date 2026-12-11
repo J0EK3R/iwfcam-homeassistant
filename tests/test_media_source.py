@@ -351,6 +351,35 @@ async def test_stale_partial_files_are_removed_at_setup(hass: HomeAssistant) -> 
         assert stale and not stale[0].exists()
 
 
+async def test_truncated_recordings_in_the_cache_are_removed_at_setup(hass: HomeAssistant) -> None:
+    """The short downloads of 0.21.0 / 0.21.1 left fragments (and MP4s made from them) in the cache."""
+    left: list[Path] = []
+
+    def leave_fragments(entry: MockConfigEntry) -> None:
+        folder = Path(hass.config.path(RECORDINGS_DIR)) / entry.entry_id
+        folder.mkdir(parents=True)
+        left.extend([folder / NAME, folder / NAME.replace(".avi", ".mp4"), folder / "empty.avi.part"])
+        left[0].write_bytes(fake_file(NAME, 3000, riff=SIZE - 8))  # whole file would be SIZE bytes
+        left[1].write_bytes(b"mini mp4")
+        left[2].write_bytes(b"")
+
+    async with _camera(hass, before=leave_fragments):
+        assert left and not any(p.exists() for p in left)
+
+
+async def test_a_truncated_avi_in_the_cache_is_fetched_again(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (fake, entry):
+        store = entry.runtime_data.recording_store
+        folder = Path(hass.config.path(RECORDINGS_DIR)) / entry.entry_id
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / NAME).write_bytes(fake_file(NAME, 3000, riff=SIZE - 8))  # a fragment appears after setup
+        (folder / NAME.replace(".avi", ".mp4")).write_bytes(b"mini mp4")
+        path = await store.async_get(NAME)
+        assert path.read_bytes() == fake_file(NAME, SIZE)  # the whole recording, not the fragment
+        assert fake.download_requests  # it really came from the camera
+        assert not (folder / NAME.replace(".avi", ".mp4")).exists()  # the MP4 of the fragment is gone
+
+
 async def test_the_top_level_has_no_identifier_since_ha_2026_12(hass: HomeAssistant) -> None:
     """Home Assistant 2026.12 opens the root with ``identifier=None`` (not ""): browsing and resolving must
     not crash on it."""
