@@ -361,3 +361,11 @@ async def test_the_top_level_has_no_identifier_since_ha_2026_12(hass: HomeAssist
         for identifier in (None, ""):
             with pytest.raises(Unresolvable):
                 await source.async_resolve_media(MediaSourceItem(hass, DOMAIN, identifier, None))
+
+
+async def test_the_device_page_links_to_the_media_browser(hass: HomeAssistant) -> None:
+    async with _camera(hass) as (_fake, entry):
+        from homeassistant.helpers import device_registry as dr
+
+        device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, UID)})
+        assert device is not None and device.configuration_url == "homeassistant://navigate/media-browser"

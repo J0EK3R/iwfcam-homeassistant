@@ -94,6 +94,9 @@ MAX_RECORDING_CACHE_MB: Final = 20000
 RECORDING_MIME: Final = "video/x-msvideo"  # the recordings are AVI (Motion-JPEG)
 RECORDING_URL: Final = "/api/iwfcam/recording/{entry_id}/{name}"
 
+# The device page link ("Visit device") opens the media browser in the app (recordings of the SD card).
+DEVICE_CONFIGURATION_URL: Final = "homeassistant://navigate/media-browser"
+
 # SD card services.
 SERVICE_LIST_RECORDINGS: Final = "list_recordings"
 SERVICE_DOWNLOAD_RECORDING: Final = "download_recording"
