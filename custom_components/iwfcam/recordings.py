@@ -32,6 +32,7 @@ from .protocol import (
     CameraNotFoundError,
     IWFCamClient,
     LoginError,
+    PlaybackBusyError,
     SdFile,
     SdFormatNotVerified,
     SdListError,
@@ -138,6 +139,10 @@ class IWFCamRecordingsCoordinator(DataUpdateCoordinator[RecordingList]):
             files = await self.client.async_list_sd_files()
         except AuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
+        except PlaybackBusyError:
+            # A recording is being played (its frames use the same reliable layer): keep the old list.
+            _LOGGER.debug("a recording is being played, keeping the old recordings list")
+            return self.data or RecordingList()
         except SessionsFullError:
             # All slots are taken (app, bridge): keep the old list, try again later.
             _LOGGER.debug("no free session slot for the recordings list, keeping the old list")

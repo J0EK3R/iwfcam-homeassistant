@@ -95,6 +95,16 @@ from .password import (
     password_field,
     validate_new_password,
 )
+from .playback import (
+    PLAY_OP_PLAY,
+    PLAY_OP_STOP,
+    PlaybackBusyError,
+    PlaybackFrameError,
+    PlaybackNoDataError,
+    StreamReassembler,
+    build_sd_play,
+    extract_jpeg,
+)
 from .sdcard import (
     CLASS_IR,
     CLASS_REBOOT,
@@ -207,6 +217,10 @@ CHUNK_WAIT = 1.5  # how long one download chunk is awaited before its request is
 CHUNK_RETRIES = 3  # repeats of one chunk request before the download fails
 DOWNLOAD_TIMEOUT = 1800.0  # time cap of a whole download (several MB in chunks of 896 bytes take a while)
 DOWNLOAD_MAX_BYTES = 200 * 1024 * 1024  # hard cap of the file size: a camera that never ends is stopped
+PLAY_FIRST_FRAME_WAIT = 3.0  # per request: the play request is sent twice before "no playback stream"
+PLAY_END_AFTER = 4.0  # no frame for this long once frames flowed: the recording is over
+PLAY_STOP_GAP = 0.1  # the stop request is sent twice, this far apart
+PLAY_QUEUE = 64  # frames kept for a slow consumer (the oldest is dropped)
 
 
 class SettingNotAcknowledged(ConnectionError):
@@ -272,6 +286,64 @@ class _SessionProtocol(asyncio.DatagramProtocol):
         _LOGGER.debug("session socket error: %s", exc)
 
 
+class PlaybackSink:
+    """Collects the JPEG frames of a playback: per-message reassembly and a bounded queue.
+
+    Called from the datagram handler, so it never blocks: when the consumer is slow the oldest
+    frame is dropped.
+    """
+
+    def __init__(self, session_id: int, size: int = PLAY_QUEUE) -> None:
+        self._reassembler = StreamReassembler(session_id)
+        self._queue: asyncio.Queue[bytes] = asyncio.Queue(size)
+        self.frames = 0  # complete pictures received
+
+    def feed(self, raw: bytes, now: float) -> None:
+        """Add one reliable frame; a completed picture is queued (a message without a JPEG is skipped)."""
+        message = self._reassembler.add(raw, now)
+        if message is None:
+            return
+        try:
+            jpeg = extract_jpeg(message)
+        except PlaybackFrameError:
+            return  # not a picture (a control payload)
+        self.frames += 1
+        if self._queue.full():
+            self._queue.get_nowait()  # drop the oldest
+        self._queue.put_nowait(jpeg)
+
+    async def next(self, timeout: float) -> bytes | None:
+        """The next picture; None when none arrived within ``timeout`` seconds."""
+        try:
+            return await asyncio.wait_for(self._queue.get(), timeout)
+        except TimeoutError:
+            return None
+
+
+class PlaybackSession:
+    """A running playback: iterate :meth:`frames` for the JPEG pictures (see ``async_play_sd_file``)."""
+
+    def __init__(self, session: _Session, sink: PlaybackSink, first: bytes, end_after: float, max_seconds: float | None):
+        self._session = session
+        self._sink = sink
+        self._first: bytes | None = first
+        self._end_after = end_after
+        self._deadline = None if max_seconds is None else time.monotonic() + max_seconds
+
+    async def frames(self) -> AsyncIterator[bytes]:
+        """Yield the pictures until the recording ends (no picture for ``end_after`` s) or the cap is reached."""
+        jpeg, self._first = self._first, None
+        while jpeg is not None:
+            self._session.last_demand = time.monotonic()  # the pictures keep the session (idle timeout) open
+            yield jpeg
+            wait = self._end_after
+            if self._deadline is not None:
+                wait = min(wait, self._deadline - time.monotonic())
+                if wait <= 0:
+                    return
+            jpeg = await self._sink.next(wait)
+
+
 @dataclass(slots=True)
 class _Session:
     """State of one logged-in camera session."""
@@ -293,6 +365,7 @@ class _Session:
     reliable: ReliableControlReassembler = field(default_factory=ReliableControlReassembler)
     opus_warned: bool = False
     battery_seen: bool = False  # a battery push arrived on this session
+    playback: PlaybackSink | None = None  # receives the reliable frames while a recording is played
     runner: asyncio.Task | None = None
     closed: bool = False
 
@@ -331,6 +404,10 @@ class _Session:
                 # A control reply in reliable frames (the recordings list): acknowledge every
                 # frame, also duplicates, so the camera stops re-sending it.
                 done.append(reliable_ack_id(rec.raw))
+                if self.playback is not None:
+                    # A recording is being played: these frames are its pictures, one message each.
+                    self.playback.feed(rec.raw, time.monotonic())
+                    continue
                 datagram = self.reliable.add(rec.raw, time.monotonic())
                 if datagram is not None:
                     self._on_reliable_datagram(datagram)
@@ -530,7 +607,8 @@ class IWFCamClient:
         self._session: _Session | None = None
         self._lock = asyncio.Lock()  # serialises opening sessions
         self._write_lock = asyncio.Lock()  # serialises settings writes (acks must not mix)
-        self._transfer_lock = asyncio.Lock()  # one recording download at a time
+        self._transfer_lock = asyncio.Lock()  # one recording download or playback at a time
+        self._playing = False  # a playback runs (inside the transfer lock)
         self._frame_waiters: list[asyncio.Future] = []
         self._subscriptions: list[MediaSubscription] = []
         self._listeners: list[Callable[[], None]] = []
@@ -1104,8 +1182,11 @@ class IWFCamClient:
         arrived; the camera delivers it in reliable frames that the session acknowledges and reassembles.
         A camera that only answers with the empty acknowledgement has no recordings (an empty list) when
         the card shows no used space; on a card with used space that is an error. Raises
-        :class:`SdListError` when nothing usable arrived within ``wait`` seconds.
+        :class:`SdListError` when nothing usable arrived within ``wait`` seconds and
+        :class:`PlaybackBusyError` while a recording is played (its frames use the same reliable layer).
         """
+        if self.playback_active:
+            raise PlaybackBusyError("a recording is being played")
         async with self._sd_session() as (session, collected):
             request = build_guarded(session.id, CLASS_SD, SUB_SD_LIST)
             deadline = time.monotonic() + wait
@@ -1165,6 +1246,81 @@ class IWFCamClient:
     def transfer_active(self) -> bool:
         """True while a recording is being downloaded."""
         return self._transfer_lock.locked()
+
+    @property
+    def playback_active(self) -> bool:
+        """True while a recording is played (it excludes a download and a list read)."""
+        return self._playing
+
+    @asynccontextmanager
+    async def async_play_sd_file(
+        self,
+        name: str,
+        *,
+        start: int = 0,
+        before_start: Callable[[], None] | None = None,
+        first_frame_wait: float | None = None,
+        end_after: float | None = None,
+        max_seconds: float | None = None,
+    ) -> AsyncIterator[PlaybackSession]:
+        """Play the recording ``name``: the camera streams its pictures, ``PlaybackSession.frames()`` yields them.
+
+        Class 0x0f / sub 3 op 3 on the shared session, under the transfer lock (a download, another
+        playback and a format exclude each other; :class:`PlaybackBusyError` when it is taken). A live
+        stream on the session is switched off first: the camera does one or the other on one session.
+        The request is sent again once after ``first_frame_wait`` and then :class:`PlaybackNoDataError`
+        is raised (a camera build without playback). Leaving the context ALWAYS stops the camera (op 5,
+        sent twice), also after an error or a cancellation. The pictures end after ``end_after`` seconds
+        of silence (the recording is over) or after ``max_seconds``.
+        """
+        build_sd_play(0, PLAY_OP_PLAY, start, name)  # validates the name before anything else happens
+        if self._transfer_lock.locked():
+            raise PlaybackBusyError("a download or another playback is running")
+        first_frame_wait = PLAY_FIRST_FRAME_WAIT if first_frame_wait is None else first_frame_wait
+        end_after = PLAY_END_AFTER if end_after is None else end_after
+        async with self._transfer_lock:
+            if before_start is not None:
+                before_start()
+            async with self._sd_session() as (session, _collected):
+                first_demand = last_bump = session.last_demand
+                sink = session.playback = PlaybackSink(session.id)
+                self._playing = True
+                try:
+                    await self.async_stop_stream()  # one session: playback and live do not mix
+                    first = await self._start_playback(session, sink, name, start, first_frame_wait)
+                    playing = PlaybackSession(session, sink, first, end_after, max_seconds)
+                    yield playing
+                finally:
+                    session.playback = None
+                    self._playing = False
+                    last_bump = session.last_demand
+                    try:
+                        await self._stop_playback(session)
+                    finally:
+                        if session.last_demand == last_bump:  # nobody else used it: let the session be released
+                            session.last_demand = first_demand
+
+    @staticmethod
+    async def _start_playback(
+        session: _Session, sink: PlaybackSink, name: str, start: int, first_frame_wait: float
+    ) -> bytes:
+        """Send the play request and return the first picture (the request is repeated once)."""
+        for _attempt in range(2):
+            session.send(build_sd_play(session.id, PLAY_OP_PLAY, start, name))
+            first = await sink.next(first_frame_wait)
+            if first is not None:
+                return first
+        raise PlaybackNoDataError("the camera does not deliver a playback stream")
+
+    @staticmethod
+    async def _stop_playback(session: _Session) -> None:
+        """Tell the camera to stop streaming: op 5 twice, 100 ms apart (the second also when cancelled)."""
+        request = build_sd_play(session.id, PLAY_OP_STOP)
+        session.send(request)
+        try:
+            await asyncio.sleep(PLAY_STOP_GAP)
+        finally:
+            session.send(request)
 
     async def async_download_sd_file(
         self,

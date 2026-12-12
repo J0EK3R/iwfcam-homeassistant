@@ -276,6 +276,9 @@ class FakeCamConfig:
     sd_download_riff: int | None = None  # the RIFF size field of the fake files (default: length - 8)
     sd_download_eof: bool = False  # answer a request at / beyond the end with a chunk of length 0
     sd_download_delay: float = 0.0  # seconds before each download chunk is answered
+    sd_play_frames: int = 0  # playback (0x0f / 3 op 3): pictures sent per play request; 0 = not supported (silent)
+    sd_play_period: float = 0.005  # seconds between two playback pictures
+    sd_play_endless: bool = False  # never stop sending pictures (until the stop op)
     sd_download_endless: bool = False  # never end: answer beyond the end with 896 zero bytes
     sd_download_no_data: bool = False  # never answer a download request
     sd_download_lose: int | None = None  # never answer the request at this offset
@@ -352,6 +355,10 @@ class FakeCam:
         self.sd_commands: list[tuple[int, int, bytes]] = []  # every class 0x0f / 0x13 sub 2 command received
         self.download_requests: list[tuple[str, int]] = []  # (name, offset) of every 0x0f / 6 received
         self._dropped: set[tuple[str, int]] = set()
+        self.play_requests: list[tuple[int, int, str]] = []  # (op, arg, name) of every playback control received
+        self.play_stops = 0  # stop ops (5) received
+        self.play_frames_sent = 0
+        self._play_task: asyncio.Task | None = None
         self.reboots = 0  # reboot records (0x50 / 0) received
         self.format_count = 0  # format records (0x0f / 4) received
         self.list_ids: set[int] = set()  # low 16 bits of the list packet ids sent completely
@@ -638,6 +645,9 @@ class FakeCam:
     def _on_sd(self, proto, rec) -> None:
         """Class 0x0f: read (0), write (1), list (2), format (4); other subs are only recorded."""
         self.sd_commands.append((rec.cls, rec.sub, rec.payload))
+        if rec.sub == 3 and self.cfg.sd_play_frames and len(rec.payload) == 120:
+            self._on_play(proto, rec.payload)
+            return
         if rec.sub in (3, 8):
             self.forbidden.append((rec.cls, rec.sub))  # playback / delete, thumbnail
         if rec.sub == 0:
@@ -667,6 +677,40 @@ class FakeCam:
             self.format_count += 1
             if self.sd_size > 0:
                 self._tasks.append(asyncio.get_running_loop().create_task(self._wipe()))
+
+    def _on_play(self, proto, payload: bytes) -> None:
+        """Playback control 0x0f / 3: op 3 starts the pictures, op 5 stops them; 4 and 7 are only recorded."""
+        op, arg = struct.unpack_from("<II", payload, 0)
+        name = payload[0x0C:0x30].rstrip(b"\x00").decode()
+        self.play_requests.append((op, arg, name))
+        if op == 2:
+            self.forbidden.append((0x0F, 3))  # delete must never arrive
+        elif op == 3 and self._play_task is None:
+            self._play_task = asyncio.get_running_loop().create_task(self._play(proto))
+            self._tasks.append(self._play_task)
+        elif op == 5:
+            self.play_stops += 1
+            if self._play_task is not None:
+                self._play_task.cancel()
+                self._play_task = None
+
+    async def _play(self, proto) -> None:
+        """Send the playback pictures: one reliable message per picture, a new message id each."""
+        sent = 0
+        while self.cfg.sd_play_endless or sent < self.cfg.sd_play_frames:
+            self._pktid += 1
+            msg = self._pktid & 0xFFFF
+            picture = FAKE_JPEG + b"\x00" + struct.pack("<I", len(FAKE_JPEG))  # like the live stream: a trailer
+            frag = self.cfg.sd_fragment
+            for i in range(-(-len(picture) // frag)):
+                if self.client is not None:
+                    proto.transport.sendto(
+                        reliable_frame(msg, picture, i, frag, session=self.cfg.session_id), self.client
+                    )
+            sent += 1
+            self.play_frames_sent += 1
+            await asyncio.sleep(self.cfg.sd_play_period)
+        self._play_task = None
 
     def _on_download(self, proto, payload: bytes) -> None:
         """Answer a download request with ONE chunk (0x0f / 7): name[0x64], offset, len, data (896 bytes)."""
