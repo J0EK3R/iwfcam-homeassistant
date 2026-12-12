@@ -323,7 +323,9 @@ class PlaybackSink:
 class PlaybackSession:
     """A running playback: iterate :meth:`frames` for the JPEG pictures (see ``async_play_sd_file``)."""
 
-    def __init__(self, session: _Session, sink: PlaybackSink, first: bytes, end_after: float, max_seconds: float | None):
+    def __init__(
+        self, session: _Session, sink: PlaybackSink, first: bytes, end_after: float, max_seconds: float | None
+    ) -> None:
         self._session = session
         self._sink = sink
         self._first: bytes | None = first
