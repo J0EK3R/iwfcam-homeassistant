@@ -97,7 +97,26 @@ used recordings are deleted; a recording larger than the whole cache is refused.
 recording is fetched again. Removing the camera from Home Assistant
 deletes its cached recordings.
 
-**Playback (since 0.21.0).** The recordings are Motion-JPEG in an AVI container, which browsers and most players cannot
+**Instant playback (since 0.22.0).** In the default mode (option **Playback mode** = `stream`) a click on a recording does
+not download it: the camera plays it (control class 0x0f / sub 3, the stream of Motion-JPEG pictures the vendor app also
+uses), the integration pipes the pictures into ffmpeg (the binary of Home Assistant's ffmpeg integration; H.264,
+`ultrafast`, 15 fps) and serves a fragmented MP4 in one chunked response at `/api/iwfcam/playback/<entry>/<name>`
+(Home Assistant login or a signed path). The picture starts within a few seconds and runs in real time. Limits:
+
+- One playback per camera; a new click takes over (the old one is stopped). A download, a format and a recordings list read
+  exclude it (a message says so); the list keeps its old content meanwhile.
+- A live stream of the same camera is switched off while a recording plays (the camera does one on a session).
+- The stream cannot be sought (no `Range`); a recording whose MP4 is already in the cache plays from there instead (seekable).
+- Needs ffmpeg; without it, with a camera that does not deliver a playback stream, or with **Playback mode** = `download`
+  the download-and-convert path below is used. The `iwfcam.download_recording` service always downloads.
+- Closing the player stops ffmpeg and tells the camera to stop (twice); Home Assistant stopping or the entry being unloaded
+  does the same. Safari / iOS and Cast may not accept a progressive MP4 without ranges (HLS is not implemented yet).
+
+Hardware checklist (to be confirmed on a real camera): time to the first picture; a full 3 minute clip plays steadily;
+closing the tab mid-play stops the camera (a second play works at once); playing while the live camera is open; playing while the
+vendor app is connected; ffmpeg flags (`playback_ffmpeg_args`) on the real picture sizes; CPU load on a weak host.
+
+**Download and convert (since 0.21.0).** The recordings are Motion-JPEG in an AVI container, which browsers and most players cannot
 play. When you play a recording the integration therefore transcodes the AVI **once** to H.264 / MP4 with ffmpeg
 (`libx264`, `yuv420p`, `+faststart`, the first audio track if there is one) and serves the MP4 as `video/mp4` with `Range`
 support. The ffmpeg binary is the one configured for Home Assistant's ffmpeg integration. The MP4 is kept in the cache

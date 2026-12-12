@@ -35,6 +35,14 @@ def fast_timing(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_streaming_ffmpeg(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests cover the download path: without ffmpeg for the playback manager the media source uses it."""
+    from custom_components.iwfcam import playback
+
+    monkeypatch.setattr(playback, "find_ffmpeg", lambda hass: None)
+
+
+@pytest.fixture(autouse=True)
 def clean_cache(hass: HomeAssistant) -> Iterator[None]:
     """The cache lives below the (test) config directory: remove it after every test."""
     yield

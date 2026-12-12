@@ -7,12 +7,15 @@ cache (see :mod:`.recording_store`) and returns a Home Assistant URL that serves
 the AVI is transcoded once to H.264 / MP4 with ffmpeg and served as ``video/mp4`` (see
 :meth:`.recording_store.IWFCamRecordingStore.async_get_playable`). Without ffmpeg the AVI is delivered
 as it is and the log says so. Times are the camera's local wall clock (naive, never converted).
+In the default mode a recording is not downloaded at all: the camera plays it and
+:mod:`.playback` converts the pictures on the fly (see :meth:`IWFCamMediaSource.async_resolve_media`).
 There are no thumbnails: the camera tested does not implement the thumbnail request.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import defaultdict
 
 from homeassistant.components.media_player import BrowseError, MediaClass
@@ -27,9 +30,20 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from .const import DOMAIN, PLAYBACK_MIME, RECORDING_URL
+from .const import (
+    CONF_PLAYBACK_MODE,
+    DEFAULT_PLAYBACK_MODE,
+    DOMAIN,
+    PLAYBACK_MIME,
+    PLAYBACK_MODE_STREAM,
+    PLAYBACK_STREAM_MIME,
+    PLAYBACK_URL,
+    RECORDING_URL,
+)
 from .coordinator import IWFCamConfigEntry
 from .protocol import SdFile
+
+_LOGGER = logging.getLogger(__name__)
 
 # How long a click on a recording waits for the download and transcode before it reports an error
 # instead of spinning forever. The work goes on in the background: a later click joins it.
@@ -90,16 +104,33 @@ class IWFCamMediaSource(MediaSource):
         return data.files if data else ()
 
     async def async_resolve_media(self, item: MediaSourceItem) -> PlayMedia:
-        """Download the recording into the cache and return the URL that serves it."""
+        """Return the URL that plays the recording.
+
+        In this order: (1) a recording whose MP4 is already in the cache plays from there (at once, seekable);
+        (2) in the default ``stream`` mode the camera plays it and the playback view converts it on the fly (the
+        resolve itself starts nothing: the camera is only touched when the player opens the URL); (3) otherwise
+        (mode ``download``, a camera that cannot stream playback, no ffmpeg) the recording is downloaded and
+        converted first.
+        """
         parts = (item.identifier or "").split("/")  # None at the top level since HA 2026.12
         if len(parts) != 3:  # <entry id>/<day>/<name>
             raise Unresolvable("Not a recording")
         entry = next((e for e in self._entries() if e.entry_id == parts[0]), None)
         if entry is None:
             raise Unresolvable("Unknown camera")
+        name, store, manager = parts[2], entry.runtime_data.recording_store, entry.runtime_data.playback
+        try:
+            store.size_of(name)  # an unknown recording ends here
+            cached = await self.hass.async_add_executor_job(store.cache.lookup_mp4, entry.entry_id, name)
+        except (HomeAssistantError, ValueError) as err:
+            raise Unresolvable(str(err)) from err
+        if cached is not None:
+            return PlayMedia(RECORDING_URL.format(entry_id=entry.entry_id, name=cached.name), PLAYBACK_MIME)
+        if await self._can_stream(entry, manager):
+            return PlayMedia(PLAYBACK_URL.format(entry_id=entry.entry_id, name=name), PLAYBACK_STREAM_MIME)
         try:
             async with asyncio.timeout(RESOLVE_TIMEOUT):
-                path, mime = await entry.runtime_data.recording_store.async_get_playable(parts[2])
+                path, mime = await store.async_get_playable(name)
         except HomeAssistantError as err:
             raise Unresolvable(str(err)) from err
         except TimeoutError as err:  # the download / transcode is still running: say so instead of an endless spinner
@@ -108,6 +139,18 @@ class IWFCamMediaSource(MediaSource):
             ) from err
         # The MP4 (transcoded, plays in a browser) or, without ffmpeg, the AVI: the URL names the file served.
         return PlayMedia(RECORDING_URL.format(entry_id=entry.entry_id, name=path.name), mime)
+
+    async def _can_stream(self, entry: IWFCamConfigEntry, manager) -> bool:
+        """True when this recording is played by streaming (see :meth:`async_resolve_media`)."""
+        if entry.options.get(CONF_PLAYBACK_MODE, DEFAULT_PLAYBACK_MODE) != PLAYBACK_MODE_STREAM:
+            return False
+        if manager.playback_supported is False:
+            _LOGGER.debug("this camera does not stream playback: downloading the recording instead")
+            return False
+        if await manager.async_ffmpeg_binary() is None:
+            _LOGGER.debug("ffmpeg not found: downloading the recording instead of streaming it")
+            return False
+        return True
 
     async def async_browse_media(self, item: MediaSourceItem) -> BrowseMediaSource:
         """Root -> cameras, camera -> days, day -> recordings."""

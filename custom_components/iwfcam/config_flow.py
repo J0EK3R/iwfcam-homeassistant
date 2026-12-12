@@ -57,6 +57,7 @@ from .const import (
     CONF_FIRMWARE_FILE,
     CONF_FIRMWARE_UPLOAD,
     CONF_IDLE_TIMEOUT,
+    CONF_PLAYBACK_MODE,
     CONF_RECORDING_CACHE_MB,
     CONF_STREAM_SOURCE,
     CONF_UID,
@@ -65,6 +66,7 @@ from .const import (
     DEFAULT_EXTERNAL_LISTEN,
     DEFAULT_EXTERNAL_PORT,
     DEFAULT_IDLE_TIMEOUT,
+    DEFAULT_PLAYBACK_MODE,
     DEFAULT_RECORDING_CACHE_MB,
     DOMAIN,
     FIRMWARE_SOURCES,
@@ -74,6 +76,7 @@ from .const import (
     MIN_EXTERNAL_PORT,
     MIN_IDLE_TIMEOUT,
     MIN_RECORDING_CACHE_MB,
+    PLAYBACK_MODES,
     SOURCE_FILE,
     SOURCE_OFFICIAL,
     SOURCE_RESTORE,
@@ -678,6 +681,11 @@ class IWFCamOptionsFlow(OptionsFlow):
                         unit_of_measurement="MB",
                         mode=NumberSelectorMode.BOX,
                     )
+                ),
+                vol.Required(
+                    CONF_PLAYBACK_MODE, default=values.get(CONF_PLAYBACK_MODE, DEFAULT_PLAYBACK_MODE)
+                ): SelectSelector(
+                    SelectSelectorConfig(options=list(PLAYBACK_MODES), translation_key=CONF_PLAYBACK_MODE)
                 ),
                 vol.Required(
                     CONF_EXTERNAL_ENABLED, default=values.get(CONF_EXTERNAL_ENABLED, DEFAULT_EXTERNAL_ENABLED)
