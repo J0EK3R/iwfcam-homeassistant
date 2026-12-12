@@ -67,7 +67,8 @@
           "external_password": "Neues Passwort",
           "external_secret_path": "Geheimer Pfad",
           "external_regenerate": "Neues Passwort und neuen Pfad erzeugen",
-          "recording_cache_mb": "Größe des Aufnahme-Caches"
+          "recording_cache_mb": "Größe des Aufnahme-Caches",
+          "playback_mode": "Wiedergabemodus"
         },
         "data_description": {
           "builtin_stream": "Stellt die Kamera dem go2rtc von Home Assistant bereit (WebRTC mit Ton, benötigt ffmpeg). Eine unten konfigurierte Stream-Quelle hat Vorrang.",
@@ -82,7 +83,8 @@
           "external_password": "Leer lassen, um das erzeugte Passwort zu behalten. Eigene Passwörter brauchen mindestens 12 Zeichen.",
           "external_secret_path": "Hängt ein zufälliges Token an den Pfad. Ohne ist der Pfad /live.",
           "external_regenerate": "Ersetzt Passwort und Pfad-Token; die Quellzeile in go2rtc muss dann angepasst werden.",
-          "recording_cache_mb": "Speicherplatz für von der SD-Karte heruntergeladene Aufnahmen (Medienbrowser). Ist er voll, werden die am längsten nicht genutzten Aufnahmen gelöscht."
+          "recording_cache_mb": "Speicherplatz für von der SD-Karte heruntergeladene Aufnahmen (Medienbrowser). Ist er voll, werden die am längsten nicht genutzten Aufnahmen gelöscht.",
+          "playback_mode": "Stream: Die Kamera spielt die Aufnahme ab, sie startet innerhalb von Sekunden (nicht spulbar). Download: Die ganze Aufnahme wird zuerst geladen (langsam), danach kann gespult werden."
         },
         "description": "Streams dieser Kamera. Der externe Stream für ein go2rtc außerhalb von Home Assistant ist standardmäßig aus. Achtung: RTSP ist nicht verschlüsselt; nur in einem vertrauenswürdigen Netz verwenden. Aktuelle Quellzeile (geheim halten): {line}"
       },
@@ -483,6 +485,18 @@
     "sd_download_busy": {
       "message": "Es wird gerade eine andere Aufnahme heruntergeladen. Warte, bis sie fertig ist, und versuche es dann erneut."
     },
+    "sd_playback_unavailable": {
+      "message": "Diese Kamera liefert keinen Wiedergabe-Stream. Stelle den Wiedergabemodus in den Optionen auf Download, um Aufnahmen über einen Download abzuspielen."
+    },
+    "sd_playback_failed": {
+      "message": "Die Aufnahme konnte nicht abgespielt werden: {error}"
+    },
+    "sd_playback_ffmpeg_missing": {
+      "message": "Zum Abspielen einer Aufnahme wird ffmpeg benötigt; es wurde auf diesem Host nicht gefunden."
+    },
+    "sd_sessions_full": {
+      "message": "Alle Sitzungsplätze der Kamera sind belegt. Beende die App und versuche es erneut."
+    },
     "sd_playback_timeout": {
       "message": "Die Aufnahme wird noch vorbereitet (Download von der Karte und Umwandlung). Versuche es in einigen Minuten erneut."
     },
@@ -573,6 +587,12 @@
         "digest": "Digest (empfohlen)",
         "basic": "Basic",
         "none": "Keine"
+      }
+    },
+    "playback_mode": {
+      "options": {
+        "stream": "Stream (startet sofort)",
+        "download": "Erst herunterladen (langsam)"
       }
     },
     "firmware_source": {

@@ -1,4 +1,11 @@
-"""HTTP view that serves a downloaded recording (with Range support).
+"""HTTP views that serve recordings: the downloaded file and the live-converted playback.
+
+``/api/iwfcam/playback/<entry id>/<name>`` (:class:`IWFCamPlaybackView`) streams a recording the camera
+plays as a fragmented MP4 in one chunked response (see :mod:`.playback`); the headers are only sent once
+ffmpeg delivered the first bytes, so a failure is a real HTTP status. ``Range`` is ignored. It needs
+Home Assistant authentication or a signed path, like the recording view below.
+
+The recording view:
 
 ``/api/iwfcam/recording/<entry id>/<name>`` needs Home Assistant authentication (a signed path is
 accepted, which is how the media source hands it to players). The file is downloaded into the cache
@@ -14,7 +21,7 @@ from homeassistant.components.http import KEY_HASS, HomeAssistantView
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
 
-from .const import DOMAIN, RECORDING_MIME
+from .const import DOMAIN, PLAYBACK_STREAM_MIME, RECORDING_MIME
 from .protocol.sdcard import valid_recording_name
 
 
@@ -48,3 +55,48 @@ class IWFCamRecordingView(HomeAssistantView):
                 raise web.HTTPNotFound from err
             raise web.HTTPServiceUnavailable(reason=err.translation_key or "unavailable") from err
         return web.FileResponse(path, headers={"Content-Type": mime})
+
+
+class IWFCamPlaybackView(HomeAssistantView):
+    """Streams one recording, played by the camera and converted on the fly."""
+
+    url = "/api/iwfcam/playback/{entry_id}/{name}"
+    name = "api:iwfcam:playback"
+
+    async def get(self, request: web.Request, entry_id: str, name: str) -> web.StreamResponse:
+        """Stream the recording; 404 for an unknown camera or recording, 503 (reason = error key) otherwise."""
+        hass = request.app[KEY_HASS]
+        entry = hass.config_entries.async_get_entry(entry_id)
+        avi_name = name[: -len(".mp4")] + ".avi" if name.endswith(".mp4") else name  # the URL may look like a video
+        if (
+            entry is None
+            or entry.domain != DOMAIN
+            or entry.state is not ConfigEntryState.LOADED
+            or not valid_recording_name(avi_name)
+        ):
+            raise web.HTTPNotFound
+        manager = entry.runtime_data.playback
+        stream = chunks = None
+        try:
+            # Start first and send no header before the first bytes exist: a failure then has a real status.
+            stream = await manager.async_start(avi_name)
+            chunks = stream.chunks()
+            first = await anext(chunks, b"")
+            response = web.StreamResponse(
+                headers={"Content-Type": PLAYBACK_STREAM_MIME, "Cache-Control": "no-store", "Accept-Ranges": "none"}
+            )
+            await response.prepare(request)  # a Range header is ignored: the whole stream, from the start
+            await response.write(first)
+            async for data in chunks:
+                await response.write(data)
+            await response.write_eof()
+            return response
+        except HomeAssistantError as err:
+            if err.translation_key == "sd_recording_unknown":
+                raise web.HTTPNotFound from err
+            raise web.HTTPServiceUnavailable(reason=err.translation_key or "unavailable", text=str(err)) from err
+        finally:
+            if chunks is not None:
+                await chunks.aclose()
+            if stream is not None:  # the player left, the recording ended or something failed: always stop
+                await manager.async_stop_if_current(stream)

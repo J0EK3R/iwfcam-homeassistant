@@ -20,8 +20,8 @@ from pathlib import Path
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_HOST, CONF_PASSWORD, Platform
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import issue_registry as ir
@@ -63,7 +63,8 @@ from .coordinator import (
     sleep_issue_id,
 )
 from .firmware import IWFCamFirmwareCoordinator, remove_restore_image
-from .http_views import IWFCamRecordingView
+from .http_views import IWFCamPlaybackView, IWFCamRecordingView
+from .playback import IWFCamPlaybackManager
 from .protocol import (
     IWFCamClient,
     LoginError,
@@ -221,6 +222,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         }
 
     hass.http.register_view(IWFCamRecordingView())
+    hass.http.register_view(IWFCamPlaybackView())
     hass.services.async_register(
         DOMAIN,
         SERVICE_DOWNLOAD_RECORDING,
@@ -283,6 +285,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
         int(entry.options.get(CONF_RECORDING_CACHE_MB, DEFAULT_RECORDING_CACHE_MB)),
     )
     await recording_store.async_cleanup()  # partial downloads of an earlier run
+    playback = IWFCamPlaybackManager(hass, client, recordings)
     read_recordings = status_coordinator.data is not None and status_coordinator.data.sd_total_mib is not None
     # Installed vs latest official firmware; an unreachable update service is no error.
     firmware = IWFCamFirmwareCoordinator(hass, entry, client, coordinator)
@@ -295,6 +298,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
         firmware=firmware,
         recordings=recordings,
         recording_store=recording_store,
+        playback=playback,
         options=dict(entry.options),
         stream_server=await _async_start_stream_source(hass, entry, client),
         external_server=await async_start_external(hass, entry, client),
@@ -311,6 +315,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> bo
         raise
     async_remove_legacy_firmware_device(hass, entry)  # the entities have moved to the camera device
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+
+    async def stop_playback(_event: Event) -> None:
+        await playback.async_stop()  # Home Assistant stops: never leave the camera streaming
+
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop_playback))
     if read_recordings:
         # In the background: a camera that never delivers the list must not delay the setup.
         entry.async_create_task(hass, recordings.async_refresh(), "iwfcam first recordings read")
@@ -321,6 +330,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: IWFCamConfigEntry) -> b
     """Unload a config entry and free the camera session slot."""
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
+        await entry.runtime_data.playback.async_stop()  # kills ffmpeg and tells the camera to stop
         entry.runtime_data.recording_store.cancel()
         await async_stop_external(hass, entry, entry.runtime_data.external_server)
         server = entry.runtime_data.stream_server

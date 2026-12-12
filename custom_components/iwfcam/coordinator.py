@@ -54,6 +54,7 @@ from .stream.rtsp import RtspServer
 
 if TYPE_CHECKING:  # only for the annotation: firmware.py and recordings.py import this module
     from .firmware import IWFCamFirmwareCoordinator
+    from .playback import IWFCamPlaybackManager
     from .recording_store import IWFCamRecordingStore
     from .recordings import IWFCamRecordingsCoordinator
 
@@ -73,6 +74,7 @@ class IWFCamData:
     firmware: IWFCamFirmwareCoordinator
     recordings: IWFCamRecordingsCoordinator
     recording_store: IWFCamRecordingStore
+    playback: IWFCamPlaybackManager
     options: dict  # options at setup time; a change of them reloads the entry
     stream_server: RtspServer | None = None  # shared server, set while the built-in source is on
     external_server: RtspServer | None = None  # own listener of the external go2rtc stream, when enabled and bound

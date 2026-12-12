@@ -67,7 +67,8 @@
           "external_password": "New password",
           "external_secret_path": "Secret path",
           "external_regenerate": "Generate new password and path",
-          "recording_cache_mb": "Recording cache size"
+          "recording_cache_mb": "Recording cache size",
+          "playback_mode": "Playback mode"
         },
         "data_description": {
           "builtin_stream": "Offers the camera to Home Assistant's go2rtc (WebRTC with sound, needs ffmpeg). A configured stream source below takes precedence.",
@@ -82,7 +83,8 @@
           "external_password": "Leave empty to keep the generated password. At least 12 characters when you set your own.",
           "external_secret_path": "Adds a random token to the path. Without it the path is /live.",
           "external_regenerate": "Replaces the password and the path token; update the source line in go2rtc.",
-          "recording_cache_mb": "Disk space for recordings downloaded from the SD card (media browser). Least recently used recordings are deleted when it is full."
+          "recording_cache_mb": "Disk space for recordings downloaded from the SD card (media browser). Least recently used recordings are deleted when it is full.",
+          "playback_mode": "Stream: the camera plays a recording and it starts within seconds (not seekable). Download: the whole recording is fetched first (slow), then it can be sought."
         },
         "description": "Streams of this camera. The external stream for a go2rtc outside Home Assistant is off by default. Warning: RTSP is not encrypted; use it only on a trusted network. Current source line (keep it secret): {line}"
       },
@@ -483,6 +485,18 @@
     "sd_download_busy": {
       "message": "Another recording is being downloaded. Wait until it is done and try again."
     },
+    "sd_playback_unavailable": {
+      "message": "This camera does not deliver a playback stream. Set the playback mode to download in the options to play recordings from a download."
+    },
+    "sd_playback_failed": {
+      "message": "The recording could not be played: {error}"
+    },
+    "sd_playback_ffmpeg_missing": {
+      "message": "Playing a recording needs ffmpeg, which was not found on this host."
+    },
+    "sd_sessions_full": {
+      "message": "All session slots of the camera are in use. Close the app and try again."
+    },
     "sd_playback_timeout": {
       "message": "The recording is still being prepared (download from the card and conversion). Try again in a few minutes."
     },
@@ -573,6 +587,12 @@
         "digest": "Digest (recommended)",
         "basic": "Basic",
         "none": "None"
+      }
+    },
+    "playback_mode": {
+      "options": {
+        "stream": "Stream (starts at once)",
+        "download": "Download first (slow)"
       }
     },
     "firmware_source": {

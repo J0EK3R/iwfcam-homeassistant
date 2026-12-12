@@ -94,6 +94,16 @@ MAX_RECORDING_CACHE_MB: Final = 20000
 RECORDING_MIME: Final = "video/x-msvideo"  # the recordings are AVI (Motion-JPEG)
 PLAYBACK_MIME: Final = "video/mp4"  # what the media browser plays: the AVI transcoded to H.264 / MP4
 RECORDING_URL: Final = "/api/iwfcam/recording/{entry_id}/{name}"
+PLAYBACK_URL: Final = "/api/iwfcam/playback/{entry_id}/{name}"  # live conversion of a recording the camera plays
+PLAYBACK_STREAM_MIME: Final = "video/mp4"  # fragmented MP4 over one chunked response
+
+# How a click on a recording in the media browser plays it: stream = the camera plays it and it is converted
+# on the fly (starts in seconds, not seekable); download = fetch the whole file first, then convert (slow).
+CONF_PLAYBACK_MODE: Final = "playback_mode"
+PLAYBACK_MODE_STREAM: Final = "stream"
+PLAYBACK_MODE_DOWNLOAD: Final = "download"
+PLAYBACK_MODES: Final = (PLAYBACK_MODE_STREAM, PLAYBACK_MODE_DOWNLOAD)
+DEFAULT_PLAYBACK_MODE: Final = PLAYBACK_MODE_STREAM
 
 # SD card services.
 SERVICE_LIST_RECORDINGS: Final = "list_recordings"

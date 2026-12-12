@@ -27,3 +27,6 @@ def no_vendor_contact():
     """
     with patch("custom_components.iwfcam.firmware.UPDATE_URL", "http://127.0.0.1:1"):
         yield
+
+
+from .playback_fakes import ffmpeg_proc  # noqa: E402, F401  (fixture of the playback tests)
