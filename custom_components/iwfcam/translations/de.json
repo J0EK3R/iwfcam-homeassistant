@@ -452,7 +452,10 @@
       "message": "Es wurde keine lokale Netzwerkadresse zur Kamera gefunden."
     },
     "firmware_not_fetched": {
-      "message": "Die Kamera hat den Befehl bestätigt, das Image aber nicht rechtzeitig geladen. Ihr Zustand ist unbekannt. Manche Kamera-Firmware-Versionen unterstützen URL-basiertes OTA nicht und bestätigen den Befehl nur; nutzen Sie stattdessen die SD-Karten-Methode."
+      "message": "Diese Kamera-Firmware unterstützt kein Firmware-Update über das Netzwerk: Sie bestätigt den Befehl, lädt das Image aber nicht herunter. Bitte die SD-Karten-Methode verwenden."
+    },
+    "firmware_flash_done": {
+      "message": "Die Kamera hat das Firmware-Image geladen und startet selbst neu. Die neue Version erscheint nach dem Neustart."
     },
     "firmware_failed": {
       "message": "Firmware-Vorgang fehlgeschlagen: {error}"

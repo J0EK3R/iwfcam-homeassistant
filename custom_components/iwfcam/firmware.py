@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aiohttp import web
+from homeassistant.components import persistent_notification
 from homeassistant.components.file_upload import process_uploaded_file
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -308,14 +309,25 @@ class IWFCamFirmwareCoordinator(DataUpdateCoordinator[FirmwareInfo]):
             await self.async_flash(source)
         except HomeAssistantError as err:
             _LOGGER.error("firmware flash of %s failed: %s", self.config_entry.title, err)
+            self._notify(str(err))  # the same explanation, where the user sees it without digging in the log
         else:
             _LOGGER.warning(
                 "firmware flash of %s: the camera fetched the image and restarts by itself",
                 self.config_entry.title,
             )
+            self._notify(str(HomeAssistantError(translation_domain=DOMAIN, translation_key="firmware_flash_done")))
         finally:
             self.armed = False
             self._start_task = None
+
+    def _notify(self, message: str) -> None:
+        """Show the result of a flash as a persistent notification (one per camera, replaced by the next)."""
+        persistent_notification.async_create(
+            self.hass,
+            message,
+            title=f"iWFCam {self.config_entry.title}: firmware flash",
+            notification_id=f"{DOMAIN}_firmware_flash_{self.config_entry.entry_id}",
+        )
 
     async def _async_load_image(self, source: str) -> bytes:
         """Return the verified image of ``source``; every failure is a ``HomeAssistantError``."""

@@ -656,3 +656,53 @@ async def test_the_legacy_firmware_device_is_removed_once_empty(hass: HomeAssist
                 await hass.config_entries.async_unload(entry.entry_id)
     finally:
         await fake.stop()
+
+
+# ---------------------------------------------------------- the result of a flash is shown to the user
+
+
+async def test_a_camera_that_acknowledges_but_never_downloads_gets_a_clear_notification(
+    hass: HomeAssistant, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (fake, entry):
+        with (
+            patch("custom_components.iwfcam.firmware.OTA_SERVE_SECONDS", 0.3),
+            patch("custom_components.iwfcam.firmware.persistent_notification.async_create") as notify,
+        ):
+            result = await submit_flash(hass, entry, "official")  # the fake camera acknowledges, never fetches
+            assert result["reason"] == "firmware_flash_started"
+            await hass.async_block_till_done(wait_background_tasks=True)
+        assert len(fake.ota_urls) == 1  # the command was sent and acknowledged
+        notify.assert_called_once()
+        message = notify.call_args.args[1]
+        assert "SD-card" in message and "does not support firmware updates over the network" in message
+        assert notify.call_args.kwargs["notification_id"].endswith(entry.entry_id)
+        assert "failed" in caplog.text
+
+
+async def test_another_flash_failure_names_its_own_cause(hass: HomeAssistant, tmp_path: Path) -> None:
+    bad = tmp_path / "bad.bin"
+    bad.write_bytes(make_image(bad_body_crc=True))
+    async with firmware_setup(hass, tmp_path, Vendor(make_image()), options={CONF_FIRMWARE_FILE: str(bad)}) as (
+        fake,
+        entry,
+    ):
+        with patch("custom_components.iwfcam.firmware.persistent_notification.async_create") as notify:
+            await submit_flash(hass, entry, "file")
+            await hass.async_block_till_done(wait_background_tasks=True)
+        notify.assert_called_once()
+        message = notify.call_args.args[1]
+        assert "does not support firmware updates over the network" not in message  # not the "no OTA" explanation
+        assert message and fake.ota_urls == []
+
+
+async def test_a_successful_flash_notifies_too(hass: HomeAssistant, tmp_path: Path) -> None:
+    async with firmware_setup(hass, tmp_path, Vendor(make_image())) as (fake, entry):
+        got: list[bytes] = []
+        fetcher = asyncio.create_task(camera_fetch(fake, got))
+        with patch("custom_components.iwfcam.firmware.persistent_notification.async_create") as notify:
+            await submit_flash(hass, entry, "official")
+            await hass.async_block_till_done(wait_background_tasks=True)
+            await fetcher
+        notify.assert_called_once()
+        assert "restarts by itself" in notify.call_args.args[1]

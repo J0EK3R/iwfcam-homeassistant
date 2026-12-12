@@ -452,7 +452,10 @@
       "message": "No local network address towards the camera was found."
     },
     "firmware_not_fetched": {
-      "message": "The camera acknowledged the command but did not download the image in time. Its state is unknown. Some camera firmware builds do not support URL-based OTA at all and only acknowledge the command; use the SD-card method instead."
+      "message": "This camera firmware does not support firmware updates over the network: it acknowledges the command but never downloads the image. Please use the SD-card method."
+    },
+    "firmware_flash_done": {
+      "message": "The camera fetched the firmware image and restarts by itself. The new version shows up after the restart."
     },
     "firmware_failed": {
       "message": "Firmware operation failed: {error}"
