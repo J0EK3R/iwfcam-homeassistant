@@ -66,7 +66,7 @@ The listener is **off by default**. Switch it on in the options of the camera (*
 
 | Option | Meaning |
 | --- | --- |
-| Listen address | `127.0.0.1` (default): same host only. The address of a network card, or `0.0.0.0` for all, when go2rtc runs elsewhere. IP literals only. |
+| Listen address | `0.0.0.0` (default for new cameras): all network cards, so a go2rtc app in its own container reaches it. This makes the stream reachable in your local network; it stays protected by the login (Digest) and the secret path, and only the allowed client addresses may connect. `127.0.0.1`: same host only (go2rtc app with host network), or the address of one network card. Existing cameras keep their saved value. IP literals only. |
 | Port | Fixed TCP port, 1024-65535, default 8560. **Every camera needs its own port**; the form suggests the next free one and rejects a port another camera uses. |
 | Allowed client addresses | IPs or CIDR networks separated by comma or space (default `127.0.0.1`). Everybody else is disconnected before a single byte is read. |
 | Login | *Digest* (default), *Basic* or *None*. *None* is only accepted for a loopback listener, or when every allowed network is /24 (IPv6 /64) or narrower. |

@@ -40,7 +40,7 @@ AUTH_NONE: Final = "none"
 AUTH_MODES: Final = (AUTH_DIGEST, AUTH_BASIC, AUTH_NONE)
 
 DEFAULT_EXTERNAL_ENABLED: Final = False
-DEFAULT_EXTERNAL_LISTEN: Final = "127.0.0.1"
+DEFAULT_EXTERNAL_LISTEN: Final = "0.0.0.0"  # all interfaces: a go2rtc container cannot reach 127.0.0.1
 DEFAULT_EXTERNAL_PORT: Final = 8560  # first suggestion; every camera needs its own port
 DEFAULT_EXTERNAL_ALLOWED: Final = "127.0.0.1"
 DEFAULT_EXTERNAL_AUTH: Final = AUTH_DIGEST

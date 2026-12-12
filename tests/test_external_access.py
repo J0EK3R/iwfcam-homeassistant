@@ -80,7 +80,7 @@ def test_disabled_is_always_valid() -> None:
 def test_defaults_are_valid_and_secure() -> None:
     assert _errors(_opts()) == {}
     defaults = access.external_defaults()
-    assert defaults[CONF_EXTERNAL_LISTEN] == "127.0.0.1" and defaults[CONF_EXTERNAL_AUTH] == AUTH_DIGEST
+    assert defaults[CONF_EXTERNAL_LISTEN] == "0.0.0.0" and defaults[CONF_EXTERNAL_AUTH] == AUTH_DIGEST
     assert defaults[CONF_EXTERNAL_PORT] == 8560 and defaults[CONF_EXTERNAL_SECRET_PATH] is True
 
 
@@ -124,7 +124,8 @@ def test_port_conflict_between_cameras() -> None:
     wildcard = _opts(**{CONF_EXTERNAL_PORT: 8561, CONF_EXTERNAL_LISTEN: "0.0.0.0"})
     assert _errors(_opts(**{CONF_EXTERNAL_PORT: 8561}), [wildcard]) == {CONF_EXTERNAL_PORT: "port_in_use"}
     lan = _opts(**{CONF_EXTERNAL_PORT: 8561, CONF_EXTERNAL_LISTEN: "192.0.2.1"})
-    assert _errors(_opts(**{CONF_EXTERNAL_PORT: 8561}), [lan]) == {}
+    loopback = _opts(**{CONF_EXTERNAL_PORT: 8561, CONF_EXTERNAL_LISTEN: "127.0.0.1"})
+    assert _errors(loopback, [lan]) == {}
     # A disabled camera does not hold its port.
     off = {**other, CONF_EXTERNAL_ENABLED: False}
     assert _errors(_opts(**{CONF_EXTERNAL_PORT: 8561}), [off]) == {}

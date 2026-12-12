@@ -132,7 +132,9 @@ async def test_flow_form_shows_the_line_only_while_enabled(hass: HomeAssistant) 
     on = _entry("BH1-FAKE-0002")
     on.add_to_hass(hass)
     hass.config_entries.async_update_entry(
-        on, options=_external(8571, **{CONF_EXTERNAL_PASSWORD: "pw", CONF_EXTERNAL_TOKEN: "t" * 32})
+        on, options=_external(
+            8571, **{CONF_EXTERNAL_PASSWORD: "pw", CONF_EXTERNAL_TOKEN: "t" * 32, CONF_EXTERNAL_LISTEN: "127.0.0.1"}
+        )
     )
     result = await _open_settings(hass, on.entry_id)
     assert result["description_placeholders"]["line"] == f"rtsp://iwfcam:pw@127.0.0.1:8571/{'t' * 32}"

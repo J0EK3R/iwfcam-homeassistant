@@ -76,7 +76,7 @@
           "stream_source": "Optional H.264 stream of the go2rtc bridge, e.g. rtsp://127.0.0.1:8554/cam1_h264. Overrides the built-in stream.",
           "idle_timeout": "The camera session is closed after this many seconds without viewers.",
           "external_enabled": "Opens an RTSP listener with its own port for this camera. It shares the camera session with Home Assistant, so the camera still has one connection.",
-          "external_listen": "127.0.0.1 = same host only (go2rtc app with host network). Use the address of this host's network card, or 0.0.0.0 for all, when go2rtc runs elsewhere.",
+          "external_listen": "0.0.0.0 (default) = all network cards, so a go2rtc app in its own container can reach it. That makes the stream reachable in your local network; it stays protected by the login and the secret path, and only the allowed client addresses may connect. 127.0.0.1 = same host only (go2rtc app with host network), or the address of one network card.",
           "external_port": "Fixed TCP port; every camera needs its own port (and a firewall rule when go2rtc runs on another host).",
           "external_allowed": "IP addresses or networks (CIDR) that may connect, separated by comma or space. Everybody else is disconnected at once.",
           "external_auth": "Digest or Basic user and password. No login is only possible for a loopback listener or networks of /24 and narrower.",
