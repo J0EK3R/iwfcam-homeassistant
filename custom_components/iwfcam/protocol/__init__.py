@@ -20,6 +20,7 @@ from .client import (
 from .control import ControlRecord
 from .login import AuthError, LoginError, LoginTimeoutError, SessionsFullError
 from .password import MAX_PASSWORD_LEN, PasswordTooLongError, validate_new_password
+from .playback import PlaybackBusyError, PlaybackNoDataError
 from .sdcard import (
     IrChange,
     IrSchedule,
@@ -56,6 +57,8 @@ __all__ = [
     "LoginError",
     "LoginTimeoutError",
     "PasswordTooLongError",
+    "PlaybackBusyError",
+    "PlaybackNoDataError",
     "SessionsFullError",
     "STATUS_READS",
     "SdConfig",
