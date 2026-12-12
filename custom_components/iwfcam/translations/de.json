@@ -68,6 +68,7 @@
           "external_secret_path": "Geheimer Pfad",
           "external_regenerate": "Neues Passwort und neuen Pfad erzeugen",
           "recording_cache_mb": "Größe des Aufnahme-Caches",
+          "recordings_interval": "Intervall der Aufnahmenliste",
           "playback_mode": "Wiedergabemodus"
         },
         "data_description": {
@@ -84,6 +85,7 @@
           "external_secret_path": "Hängt ein zufälliges Token an den Pfad. Ohne ist der Pfad /live.",
           "external_regenerate": "Ersetzt Passwort und Pfad-Token; die Quellzeile in go2rtc muss dann angepasst werden.",
           "recording_cache_mb": "Speicherplatz für von der SD-Karte heruntergeladene Aufnahmen (Medienbrowser). Ist er voll, werden die am längsten nicht genutzten Aufnahmen gelöscht.",
+          "recordings_interval": "Wie oft die Aufnahmenliste von der Kamera gelesen wird (1 bis 120 Minuten). Das Öffnen des Medienbrowsers aktualisiert außerdem eine Liste, die älter als 30 Sekunden ist.",
           "playback_mode": "Stream: Die Kamera spielt die Aufnahme ab, sie startet innerhalb von Sekunden (nicht spulbar). Download: Die ganze Aufnahme wird zuerst geladen (langsam), danach kann gespult werden."
         },
         "description": "Streams dieser Kamera. Der externe Stream für ein go2rtc außerhalb von Home Assistant ist standardmäßig aus. Achtung: RTSP ist nicht verschlüsselt; nur in einem vertrauenswürdigen Netz verwenden. Aktuelle Quellzeile (geheim halten): {line}"

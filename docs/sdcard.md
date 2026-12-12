@@ -80,6 +80,10 @@ download leaves nothing behind; one download runs at a time (a request for ANOTH
 the first is done), concurrent requests for the same file join the running download, and a
 format in progress refuses it (and a running download refuses a format).
 
+**Fresh recordings.** The list is read every 15 minutes by default (option **Recordings list interval**, 1 to 120 minutes) and
+when the refresh button is pressed. Opening the media browser (the root or a camera) also reads it in the background when
+the last read is older than 30 seconds, so new clips show up on the next open without flooding the camera.
+
 **Link from a dashboard.** The device page has no link to the media browser (the camera has no web interface). To open the
 recordings from a dashboard, add a Markdown card with:
 

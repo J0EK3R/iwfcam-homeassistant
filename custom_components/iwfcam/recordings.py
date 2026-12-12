@@ -16,9 +16,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
@@ -26,7 +27,13 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import DOMAIN, FORMAT_ARM_SECONDS, RECORDINGS_INTERVAL
+from .const import (
+    BROWSE_REFRESH_AFTER,
+    CONF_RECORDINGS_INTERVAL,
+    DEFAULT_RECORDINGS_INTERVAL,
+    DOMAIN,
+    FORMAT_ARM_SECONDS,
+)
 from .protocol import (
     AuthError,
     CameraNotFoundError,
@@ -125,13 +132,41 @@ class IWFCamRecordingsCoordinator(DataUpdateCoordinator[RecordingList]):
             _LOGGER,
             config_entry=entry,
             name=f"{DOMAIN} {entry.title} recordings",
-            update_interval=RECORDINGS_INTERVAL,
+            update_interval=timedelta(
+                minutes=int(entry.options.get(CONF_RECORDINGS_INTERVAL, DEFAULT_RECORDINGS_INTERVAL))
+            ),
         )
         self.client = client
         self.format_guard = SdFormatGuard(hass)
+        self._last_attempt: float | None = None  # monotonic time of the last read, successful or not
+        self._browse_task: asyncio.Task[None] | None = None
+
+    @callback
+    def async_refresh_if_stale(self) -> None:
+        """Read the list in the background when the last read is older than 30 s (the media browser was opened).
+
+        Debounced: nothing happens while a read runs or when the last attempt (also a failed one) is recent, so
+        browsing never floods the camera. Never raises and never blocks.
+        """
+        recent = self._last_attempt is not None and time.monotonic() - self._last_attempt < (
+            BROWSE_REFRESH_AFTER.total_seconds()
+        )
+        if recent or (self._browse_task is not None and not self._browse_task.done()):
+            return
+        self._browse_task = self.hass.async_create_background_task(
+            self._async_browse_refresh(), "iwfcam browse refresh"
+        )
+
+    async def _async_browse_refresh(self) -> None:
+        """The refresh started by browsing: a failure is only logged."""
+        try:
+            await self.async_refresh()
+        except Exception:  # noqa: BLE001 - browsing must never fail because of a refresh
+            _LOGGER.debug("refresh of the recordings list failed", exc_info=True)
 
     async def _async_update_data(self) -> RecordingList:
         """Read the list; a camera without a card is not asked."""
+        self._last_attempt = time.monotonic()
         status = self.client.status
         if status.sd_total_mib == 0:
             return RecordingList((), datetime.now(UTC))  # no card: nothing to list

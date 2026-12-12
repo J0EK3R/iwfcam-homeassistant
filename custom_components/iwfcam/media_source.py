@@ -152,9 +152,18 @@ class IWFCamMediaSource(MediaSource):
             return False
         return True
 
+    def _refresh_lists(self, parts: list[str]) -> None:
+        """Opening the root or a camera refreshes a stale recordings list in the background (debounced)."""
+        if len(parts) > 1:
+            return  # inside a day: the list was refreshed on the way here
+        for entry in self._entries():
+            if not parts or entry.entry_id == parts[0]:
+                entry.runtime_data.recordings.async_refresh_if_stale()
+
     async def async_browse_media(self, item: MediaSourceItem) -> BrowseMediaSource:
         """Root -> cameras, camera -> days, day -> recordings."""
         parts = [p for p in (item.identifier or "").split("/") if p]  # None at the top level since HA 2026.12
+        self._refresh_lists(parts)
         if not parts:
             root = _node("", "iWFCam", expand=True, play=False, media_class=MediaClass.DIRECTORY,
                          children_class=MediaClass.DIRECTORY)

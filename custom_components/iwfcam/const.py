@@ -65,7 +65,11 @@ STATUS_INTERVAL: Final = timedelta(seconds=60)
 
 # How often the recordings list is read (a multi-packet transfer, so rarely) and how many of the
 # newest recordings the sensor attributes carry (Home Assistant caps the size of attributes).
-RECORDINGS_INTERVAL: Final = timedelta(minutes=15)
+CONF_RECORDINGS_INTERVAL: Final = "recordings_interval"  # minutes between two reads of the recordings list
+DEFAULT_RECORDINGS_INTERVAL: Final = 15
+MIN_RECORDINGS_INTERVAL: Final = 1
+MAX_RECORDINGS_INTERVAL: Final = 120
+BROWSE_REFRESH_AFTER: Final = timedelta(seconds=30)  # opening the media browser refreshes a list older than this
 RECORDINGS_ATTRIBUTE_LIMIT: Final = 20
 
 # How long "Allow SD card format" stays on before it switches itself off again (seconds).
